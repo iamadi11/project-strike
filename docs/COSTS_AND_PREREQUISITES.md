@@ -37,9 +37,10 @@ Target: **zero cost to develop** (ADR-0012). Planning figures checked December 2
 
 | Secret | Environment | Needed from |
 |---|---|---|
-| `RELEASE_APP_ID`, `RELEASE_APP_PRIVATE_KEY` (GitHub App for promoting `main`) | `release` | M0 |
+| `RELEASE_APP_CLIENT_ID`, `RELEASE_APP_PRIVATE_KEY` (GitHub App for promoting `main`) | `release` | M0 |
 | `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASS`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASS` | `release` | M7 |
 | `PLAY_SERVICE_ACCOUNT_JSON` | `release` | M7 |
 | `APPSTORE_CONNECT_API_KEY_ID`, `APPSTORE_CONNECT_ISSUER_ID`, `APPSTORE_CONNECT_API_KEY_P8` | `release` | M7 |
+| `RUNNER_STATUS_TOKEN` (fine-grained, Administration: read-only; lets nightly see if the Mac runner is online) | repo | M1 |
 | `FIREBASE_SERVICE_ACCOUNT_JSON` | `ci` | M5 |
 | `SENTRY_DSN` (not secret, but kept out of code) | `ci` | M2 |

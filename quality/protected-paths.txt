@@ -14,3 +14,7 @@ strike
 deny.toml
 rust-toolchain.toml
 .config/nextest.toml
+# Added at bootstrap (owner to confirm): the gate commands call `just` recipes and cargo config,
+# so editing them could weaken a gate without touching gates.yaml.
+Justfile
+.cargo/config.toml

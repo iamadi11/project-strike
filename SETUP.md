@@ -16,12 +16,18 @@ git switch -c dev && git push -u origin dev
 gh repo edit --default-branch dev --enable-auto-merge --delete-branch-on-merge
 ```
 
-## 3. CODEOWNERS
-Replace `@OWNER` in `.github/CODEOWNERS` with your GitHub username (Claude will have created the file).
+## 3. CODEOWNERS, owner variable, and Claude's GitHub identity
+- Replace `@OWNER` in `.github/CODEOWNERS` with your GitHub username (this is itself a governance change: do it in
+  the bootstrap merge).
+- Tell CI who the owner is (pr.yml reads it to detect your approval):
+  `gh variable set STRIKE_OWNER --body <your-username> -R <you>/project-strike`
+- **Give Claude its own GitHub identity.** GitHub never lets a PR's author approve it, so if Claude opens PRs with
+  *your* `gh` login you cannot approve governance PRs. Free options: a second ("machine user") GitHub account added
+  as a collaborator with Write access, logged in via `gh auth login` on the Mac Claude runs on. Never give it admin.
 
 ## 4. Branch protection (you run this — Claude generated it)
 ```bash
-tools/setup/protect_branches.sh <you>/project-strike
+tools/setup/protect_branches.sh <you>/project-strike <release-app-slug>
 ```
 It configures:
 - `dev`: require PR, require status check `gates / pr`, require Code Owner review, dismiss stale approvals,
@@ -31,12 +37,16 @@ Then verify: `tools/setup/verify_protection.sh <you>/project-strike` (read-only;
 
 ## 5. Release identity (GitHub App)
 Create a GitHub App (Settings → Developer settings → GitHub Apps) with *Contents: read & write* and
-*Pull requests: read*, install it on the repo, and add `RELEASE_APP_ID` + `RELEASE_APP_PRIVATE_KEY` as secrets in a
-GitHub Environment named `release` that is restricted to the `main` branch.
+*Pull requests: read*, install it on the repo, and add `RELEASE_APP_CLIENT_ID` (the app's **Client ID**) +
+`RELEASE_APP_PRIVATE_KEY` as secrets in a GitHub Environment named `release` that is restricted to the `main`
+branch. Pass the app's slug as the second argument of `protect_branches.sh` so only it may update `main`.
 
 ## 6. (Optional) Self-hosted runner on your Mac
 Needed for iOS builds from M1 and useful for heavy jobs on a private repo:
 Settings → Actions → Runners → New self-hosted runner (macOS) → label it `mac-self`. Keep the Mac awake overnight.
+So the nightly can tell whether the runner is online (and report the iOS gate as *not executed* instead of hanging),
+create a fine-grained token for this repo only with **Administration: read-only** and store it as the repository
+secret `RUNNER_STATUS_TOKEN`. Without it the iOS part is always reported not executed.
 
 ## 7. (Optional) Blender MCP
 ```bash

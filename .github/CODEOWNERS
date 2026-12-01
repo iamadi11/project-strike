@@ -1,0 +1,18 @@
+# Governance files — PROTECTED. Every path in quality/protected-paths.txt must be listed here.
+# Owner: replace @OWNER with your GitHub username (SETUP.md §3). "Require review from Code Owners" on dev/main
+# makes these approvals mandatory.
+/AGENTS.md                      @OWNER
+/CLAUDE.md                      @OWNER
+/.claude/settings.json          @OWNER
+/.claude/hooks/                 @OWNER
+/.github/                       @OWNER
+/quality/gates.yaml             @OWNER
+/quality/protected-paths.txt    @OWNER
+/tools/ci/                      @OWNER
+/docs/adr/                      @OWNER
+/strike                         @OWNER
+/deny.toml                      @OWNER
+/rust-toolchain.toml            @OWNER
+/.config/nextest.toml           @OWNER
+/Justfile                       @OWNER
+/.cargo/config.toml             @OWNER
