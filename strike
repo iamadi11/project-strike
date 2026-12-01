@@ -141,8 +141,8 @@ check_overlap() {
   return 0
 }
 
-run_claude() { # kind skill request crates
-  local kind="$1" skill="$2" request="$3" crates="${4:-}"
+run_claude() { # kind skill request crates [siblings]
+  local kind="$1" skill="$2" request="$3" crates="${4:-}" siblings="${5:-}"
   need git; need claude; need gh
   BUSY_CRATES=""; SHARED_BUSY=0
   check_overlap "$crates"
@@ -153,7 +153,7 @@ run_claude() { # kind skill request crates
   ts="$(date -u +%Y%m%dT%H%M%SZ)"
   log="$ROOT/reports/runs/$ts-$slug.json"
   mkdir -p "$ROOT/reports/runs" "$WT_ROOT"
-  git fetch --quiet origin dev
+  [ -n "${STRIKE_NO_FETCH:-}" ] || git fetch --quiet origin dev
   base="origin/dev"
   [ -e "$wt" ] && die "worktree $wt already exists"
   git worktree add -q -b "$branch" "$wt" "$base"
@@ -176,11 +176,15 @@ Constraints for this run:
 - Work only in this worktree on branch \`$branch\` (base: $base). Never push to dev or main.
 - Budget: at most $MAX_TURNS turns and $((MAX_WALL_S / 60)) minutes. If it won't fit, split the work, push WIP as a draft PR and report.
 - Crates changed by other open PRs (do not touch): ${BUSY_CRATES:-none}.
+- Runs working in parallel right now (stay out of the crates their items own; shared files one at a time): ${siblings:-none}.
+- Never sit idle: while waiting on a long build or CI, keep working on this item (tests, docs, review). Once the PR is open with auto-merge, finish; CI and GitHub do the rest.
 - Shared files (workspace Cargo.toml/Cargo.lock, strike-proto, rust-toolchain.toml, apps/mobile platform config, quality/): $shared_note
 - $finish_note
 EOF
   local status=0
-  ( cd "$wt" && python3 - "$MAX_WALL_S" "$log" claude -p "$prompt" --model "$MODEL" --effort "$EFFORT" \
+  # One shared target dir: parallel runs reuse each other's build artifacts and cargo's lock makes heavy
+  # builds take turns (an 8 GB machine can't compile Bevy three times at once).
+  ( cd "$wt" && export CARGO_TARGET_DIR="${STRIKE_TARGET_DIR:-$ROOT/target}" && python3 - "$MAX_WALL_S" "$log" claude -p "$prompt" --model "$MODEL" --effort "$EFFORT" \
       --output-format json --permission-mode dontAsk <<'PY'
 import subprocess, sys
 timeout, log, cmd = int(sys.argv[1]), sys.argv[2], sys.argv[3:]
@@ -237,16 +241,47 @@ cmd_ship() {
 }
 
 cmd_backlog() {
-  local n="${1:-1}" i=0 item
-  [[ "$n" =~ ^[0-9]+$ ]] || die "backlog count must be a number"
-  local m; m="$(milestone)"
+  # Works the next n open items of the current milestone IN PARALLEL (one worktree + headless run each),
+  # capped by MAX_CONCURRENT minus already-open PRs. Items that already have an open PR mentioning their ID
+  # (e.g. "M1-1") are skipped.
+  local n="${1:-1}"
+  [[ "$n" =~ ^[0-9]+$ ]] && [ "$n" -gt 0 ] || die "backlog count must be a positive number"
+  local m open_titles="" open=0 slots
+  m="$(milestone)"
+  if have gh && gh auth status >/dev/null 2>&1 && git remote get-url origin >/dev/null 2>&1; then
+    open_titles=$(gh pr list --state open --limit 50 --json title --jq '.[].title')
+    open=$(gh pr list --state open --json number --jq length)
+  fi
+  slots=$((MAX_CONCURRENT - open)); [ "$slots" -lt "$n" ] && n=$slots
+  [ "$n" -gt 0 ] || die "$open open PRs (limit $MAX_CONCURRENT) — wait for merges"
+  local items=() item id
   while IFS= read -r item; do
-    [ "$i" -lt "$n" ] || break
-    i=$((i + 1))
-    echo "strike: backlog item $i/$n: $item"
-    run_claude feat implement-feature "Backlog item from docs/BACKLOG.md: $item" || { echo "strike: stopping backlog (run failed / needs-owner)"; return 1; }
+    id="${item%% *}"
+    if [ -n "$open_titles" ] && grep -qE "(^|[^0-9A-Za-z-])${id}([^0-9]|\$)" <<<"$open_titles"; then
+      echo "strike: skip $id (open PR exists)"; continue
+    fi
+    items+=("$item")
+    [ "${#items[@]}" -lt "$n" ] || break
   done < <(awk -v m="## $m " 'index($0, m) == 1 {f = 1; next} /^## / {f = 0} f && /^- \[ \]/ {sub(/^- \[ \] /, ""); print}' docs/BACKLOG.md)
-  [ "$i" -gt 0 ] || echo "strike: no open backlog items for $m"
+  [ "${#items[@]}" -gt 0 ] || { echo "strike: no open backlog items for $m"; return 0; }
+  local pids=() logs=() k siblings
+  git fetch --quiet origin dev   # once; the parallel runs skip their own fetch (concurrent fetches fight over locks)
+  mkdir -p "$ROOT/reports/runs"
+  for k in "${!items[@]}"; do
+    item="${items[$k]}"; id="${item%% *}"
+    logs[$k]="$ROOT/reports/runs/backlog-$(date -u +%Y%m%dT%H%M%SZ)-$id.out"
+    echo "strike: starting $id in parallel (log ${logs[$k]})"
+    siblings=$(printf '%s\n' "${items[@]}" | awk '{print $1}' | grep -vxF "$id" | paste -sd, -)
+    ( export STRIKE_NO_FETCH=1; run_claude feat implement-feature "Backlog item from docs/BACKLOG.md: $item" "" "$siblings" ) \
+      > "${logs[$k]}" 2>&1 &
+    pids[$k]=$!
+    sleep "${STRIKE_STAGGER_S:-5}"   # let each run create its worktree before the next touches git
+  done
+  local failed=0
+  for k in "${!pids[@]}"; do
+    if wait "${pids[$k]}"; then echo "strike: ${items[$k]%% *} finished"; else echo "strike: ${items[$k]%% *} FAILED (see ${logs[$k]})"; failed=1; fi
+  done
+  return $failed
 }
 
 main() {

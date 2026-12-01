@@ -25,7 +25,7 @@ Instead we compose existing pieces:
 | `./strike verify [pr\|nightly]` | Runs the gate tier locally via `tools/ci/run_gates.py` and prints the report |
 | `./strike ship` | Runs `prepare-release` checks, then triggers `release.yml` on `main` with the RC SHA. Returns immediately; CI does the rest |
 | `./strike maintain` | Headless Claude with `maintain` skill: triage nightly failures, crash reports, dependency updates, flaky tests → opens `fix/*` PRs |
-| `./strike backlog` | Works the top N items of `docs/BACKLOG.md` one PR at a time (each via `develop`) until budget is exhausted |
+| `./strike backlog [n]` | Starts up to n open items of the current milestone **in parallel** (one worktree + headless run each, capped by the concurrency limit minus open PRs); skips items that already have an open PR; runs share one `CARGO_TARGET_DIR` so heavy builds take turns |
 
 You can also run these from your phone by triggering the equivalent GitHub workflow (`ai-task.yml`, optional,
 using the Claude Code GitHub Action) — useful because you won't sit at the Mac.
