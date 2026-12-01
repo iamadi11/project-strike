@@ -1,0 +1,31 @@
+/target/
+**/*.rs.bk
+.DS_Store
+__pycache__/
+*.pyc
+.env
+.env.*
+*.keystore
+*.jks
+*.p8
+*.p12
+*.mobileprovision
+
+# generated reports (CI uploads them as artifacts); milestone/failure reports are tracked
+/reports/gates/
+/reports/runs/
+/reports/striketestlab/
+
+# Android
+apps/mobile/android/.gradle/
+apps/mobile/android/build/
+apps/mobile/android/app/build/
+apps/mobile/android/app/src/main/jniLibs/
+apps/mobile/android/local.properties
+apps/mobile/android/.idea/
+*.so
+
+# iOS / Xcode
+apps/mobile/ios/build/
+xcuserdata/
+*.xcworkspace/xcuserdata/

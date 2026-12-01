@@ -1,0 +1,16 @@
+[package]
+name = "strike-net"
+description = "lightyear setup, replication, prediction, lag compensation, discovery, handshake. Only crate that touches sockets."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+strike-proto = { workspace = true }
+# M0: linked (not yet used) so `cargo check` proves lightyear resolves against the pinned Bevy (ADR-0003).
+lightyear = { workspace = true, features = ["std"] }
+
+[lints]
+workspace = true

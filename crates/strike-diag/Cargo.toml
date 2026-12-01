@@ -1,0 +1,13 @@
+[package]
+name = "strike-diag"
+description = "Diagnostics overlay, telemetry events, crash hooks, perf counters."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

@@ -1,0 +1,11 @@
+# nextest configuration — PROTECTED. Filter/default-filter changes trip G0.test-integrity.
+[profile.default]
+retries = 0
+
+[profile.ci]
+retries = 0          # flaky tests get fixed, never silently retried (AI_OPERATIONS.md §6)
+fail-fast = false
+failure-output = "immediate-final"
+
+[profile.ci.junit]
+path = "junit.xml"

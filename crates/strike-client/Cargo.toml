@@ -1,0 +1,16 @@
+[package]
+name = "strike-client"
+description = "Presentation: FP/TP cameras, animation, VFX, audio, HUD, menus, settings UI."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+strike-game = { workspace = true }
+
+bevy = { workspace = true, features = ["3d", "ui", "default_font"] }
+
+[lints]
+workspace = true

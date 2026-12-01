@@ -1,0 +1,23 @@
+[package]
+name = "strike-mobile"
+description = "Android (Gradle + cargo-ndk, GameActivity) and iOS (Xcode) shell. Based on Bevy v0.20.1 examples/mobile."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "strike_mobile"
+crate-type = ["lib", "cdylib"]
+
+[dependencies]
+strike-client = { workspace = true }
+bevy = { workspace = true, features = ["3d", "ui", "default_font", "android-game-activity"] }
+
+# Not `workspace = true`: `#[bevy_main]` emits `#[unsafe(no_mangle)]`, which `forbid` cannot allow.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }

@@ -1,0 +1,49 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "apps/server", "apps/desktop", "apps/mobile"]
+default-members = ["crates/*", "apps/server"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT OR Apache-2.0"
+publish = false
+
+# Every third-party version is pinned here (exact `=` pins for the engine trio, ADR-0001).
+# Record every addition in docs/DEPENDENCIES.md.
+[workspace.dependencies]
+# engine trio — upgrade only via ADR (ADR-0001)
+bevy = { version = "=0.20.1", default-features = false }
+lightyear = { version = "=0.31.0", default-features = false }
+avian3d = { version = "=0.8.0", default-features = false }
+# Planned for M1+ (lightyear_avian3d =0.31.0, mdns-sd 0.22, serde 1, ron 0.12, rand_chacha 0.10,
+# glam 0.33): added here only when first used — Cargo warns on unused workspace deps.
+# Versions verified in docs/DEPENDENCIES.md.
+# test-only
+proptest = "1"
+
+# internal crates
+strike-sim = { path = "crates/strike-sim" }
+strike-proto = { path = "crates/strike-proto" }
+strike-data = { path = "crates/strike-data" }
+strike-net = { path = "crates/strike-net" }
+strike-game = { path = "crates/strike-game" }
+strike-client = { path = "crates/strike-client" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+# Bevy recommends optimizing dependencies even in dev builds.
+[profile.dev]
+opt-level = 1
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "debuginfo"

@@ -1,0 +1,7 @@
+# Linker: Rust >= 1.90 links x86_64-unknown-linux-gnu with rust-lld by default (CI), and macOS uses
+# Apple's ld-prime, which is already fast. ponytail: no mold/sccache until build times are measured;
+# add `[target.<triple>] rustflags = ["-C", "link-arg=-fuse-ld=mold"]` here if they hurt.
+
+[env]
+# Make Bevy find assets relative to the workspace root when running apps via `cargo run`.
+BEVY_ASSET_ROOT = { value = "", relative = true }

@@ -1,0 +1,15 @@
+[package]
+name = "strike-desktop"
+description = "PC player-host / dev client."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+strike-client = { workspace = true }
+bevy = { workspace = true, features = ["3d", "ui", "default_font"] }
+
+[lints]
+workspace = true
