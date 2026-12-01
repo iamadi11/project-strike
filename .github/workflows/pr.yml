@@ -2,30 +2,27 @@
 # Runs the PR's own copy of the tools (builds/tests need it); the base-judged governance checks live in
 # governance.yml ("gates / governance"), which is also required.
 #
-# A review (e.g. the owner's approval) does not start a second "gates / pr" check: the `rerun-on-review` job
-# re-runs the PR's original pull_request run, so a red result from before the approval turns green in place
-# instead of staying listed next to a new green one.
+# Reviews are handled by review-rerun.yml, which re-runs this workflow's original run. It must stay a separate
+# workflow: a skipped "gates / pr" job in a review-triggered run would count as a passing required check.
 name: gates
 
 on:
   pull_request:
     branches: [dev]
     types: [opened, synchronize, reopened, edited, ready_for_review]
-  pull_request_review:
-    types: [submitted, dismissed]
 
 permissions:
   contents: read
   pull-requests: read
 
 concurrency:
-  group: gates-${{ github.event_name }}-${{ github.event.pull_request.number }}
+  group: gates-pr-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 jobs:
   pr:
     name: gates / pr
-    if: github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'dev'
+    if: github.event.pull_request.base.ref == 'dev'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     env:
@@ -95,24 +92,3 @@ jobs:
           path: reports/gates/
           retention-days: 30
 
-  rerun-on-review:
-    name: re-run gates after review
-    if: github.event_name == 'pull_request_review' && github.event.pull_request.base.ref == 'dev'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    permissions:
-      actions: write
-    env:
-      GH_TOKEN: ${{ github.token }}
-      GH_REPO: ${{ github.repository }}
-      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-    steps:
-      - name: Re-run the PR's original gates run
-        run: |
-          id=$(gh run list --workflow pr.yml --event pull_request --commit "$HEAD_SHA" --limit 1 \
-                 --json databaseId --jq '.[0].databaseId // empty')
-          if [ -z "$id" ]; then echo "no pull_request run for $HEAD_SHA yet; it will see the review when it runs"; exit 0; fi
-          # Wait if it is still running (it may have read the approvals before this review), then re-run it.
-          gh run watch "$id" --interval 15 > /dev/null 2>&1 || true
-          gh run rerun "$id"
-          echo "re-ran gates run $id for $HEAD_SHA"
