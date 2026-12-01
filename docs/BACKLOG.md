@@ -20,7 +20,7 @@ Status and evidence: `reports/milestones/M0.md`. All M0 items done; bump to M1 a
 - [ ] M1-3 Spike B: lightyear listen-server on phone, mDNS + broadcast + manual IP/QR, 4 mixed devices, hotspot test (ADR-0003 criteria)
 - [ ] M1-4 Spike C: headless server + PC host + phone host run the same seeded match; server event logs compared
 - [ ] M1-5 StrikeTestLab skeleton: N loopback clients, impairment layer, JSON reports
-- [ ] M1-6 iOS build on self-hosted Mac runner; Info.plist local-network keys
+- [ ] M1-6 iOS build in CI on GitHub-hosted macOS (ADR-0014); Info.plist local-network keys
 - [ ] M1-7 Decision report: Bevy confirmed or Godot+gdext fallback (owner approves ADR status)
 
 ## M2 — Core vertical slice

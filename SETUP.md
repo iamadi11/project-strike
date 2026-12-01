@@ -46,12 +46,12 @@ Create a GitHub App (Settings → Developer settings → GitHub Apps) with *Cont
 `RELEASE_APP_PRIVATE_KEY` as secrets in a GitHub Environment named `release` that is restricted to the `main`
 branch. Pass the app's numeric **App ID** (App settings → About) as the second argument of `protect_branches.sh` so only it may update `main`.
 
-## 6. (Optional) Self-hosted runner on your Mac
-Needed for iOS builds from M1 and useful for heavy jobs on a private repo:
-Settings → Actions → Runners → New self-hosted runner (macOS) → label it `mac-self`. Keep the Mac awake overnight.
-So the nightly can tell whether the runner is online (and report the iOS gate as *not executed* instead of hanging),
-create a fine-grained token for this repo only with **Administration: read-only** and store it as the repository
-secret `RUNNER_STATUS_TOKEN`. Without it the iOS part is always reported not executed.
+## 6. iOS builds in CI — nothing to set up
+iOS gates run on GitHub-hosted `macos-26` runners, which are free for public repositories (ADR-0014). No
+self-hosted runner, no runner token. Keep "Require approval for all external contributors" enabled under
+Settings → Actions → General (fork pull request workflows).
+If the repository is ever made private, macOS minutes become billable (10× multiplier): revisit ADR-0014 —
+the options are a self-hosted runner under a dedicated non-admin macOS user, or fewer macOS runs.
 
 ## 7. (Optional) Blender MCP
 ```bash
