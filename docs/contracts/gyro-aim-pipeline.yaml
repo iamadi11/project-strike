@@ -1,0 +1,79 @@
+# Feature contract — gyro aim pipeline, foundation (BACKLOG M1-1, part 1 of 2)
+feature: gyro-aim-pipeline
+title: GyroSource interface, desktop mock and gyro-to-aim filter
+milestone: M1
+status: in_progress
+owner_request: "M1-1 Gyro bridge: GyroSource trait; Android (NDK sensors) + iOS (CoreMotion) implementations; desktop mock"
+
+requirements:
+  behaviour:
+    - id: AC-1
+      given: a GyroSource
+      when: the game polls it once per frame
+      then: it returns all angular-velocity samples (rad/s, device frame, timestamped) since the last poll, oldest first
+    - id: AC-2
+      given: gyro mode Off, or ScopeOnly while not aiming down sights
+      when: samples arrive
+      then: the aim delta is exactly zero (gyro never moves the camera)
+    - id: AC-3
+      given: the device held in landscape-left or landscape-right
+      when: the player rotates it the same way physically
+      then: turning left gives yaw > 0 and tipping the top of the screen away gives pitch > 0 in both orientations (axes remapped per orientation; directions derived from the documented device axes, confirmed on hardware in part 2)
+    - id: AC-4
+      given: angular velocity below the deadzone
+      when: samples arrive
+      then: aim delta is zero; above it the deadzone is subtracted smoothly (no jump at the threshold)
+    - id: AC-5
+      given: smoothing enabled
+      when: a constant rotation is applied
+      then: output converges to the unsmoothed value and never exceeds it (no overshoot); dt = 0 or tiny dt is safe
+    - id: AC-6
+      given: sensitivity s and invert-Y
+      when: samples arrive
+      then: aim delta scales linearly with s; invert-Y flips only pitch
+    - id: AC-7
+      given: a non-finite or implausible reading (|rate| > 40 rad/s), a small backward/duplicate timestamp, or a clock jump > 0.1 s either way
+      when: it is filtered
+      then: corrupt/implausible and reordered samples are ignored; a clock jump starts a new stream (nothing integrated across it, no permanent stall); filter state never becomes non-finite; settings outside valid ranges are rejected by validation
+  platforms: [android, ios, pc-host]
+  offline_behaviour: fully local; no network involved
+  multiplayer_behaviour: client-side input only — produces an aim delta that becomes part of the input sent to the server; never decides hits
+  non_goals:
+    - Android NDK / iOS CoreMotion bridges (part 2, needs real devices; uses audited unsafe)
+    - Bevy wiring, settings UI, per-optic sensitivity table, calibration flow, touch/controller fusion
+    - Sensor enable/disable for battery (added with the real sensors in part 2)
+
+architecture:
+  owning_module: crates/strike-input
+  touches_modules: []
+  shared_files: []
+  new_dependencies: []
+  interfaces_changed: [strike_input::gyro (new)]
+  protocol_version_bump: false
+  save_schema_bump: false
+
+quality:
+  tests:
+    unit:
+      - strike_input::gyro::tests (AC-1..AC-7): 13 example tests incl. physical-direction checks, 4 proptests
+    integration: []
+    lab_scenarios: []
+  performance_budget:
+    - metric: none (pure arithmetic per sample, no allocation in the filter)
+      expectation: negligible
+  gameplay_parity_impact: none — personal input settings; identical across device tiers
+  security: [non-finite input ignored]
+
+compatibility:
+  protocol_version: unchanged
+  content_version: unchanged
+  minimum_device_tier: Low
+
+observability:
+  logs: []
+  metrics: []
+  failure_signals: [players report drift or inverted axes — covered by AC-3/AC-4 tests]
+
+release:
+  feature_flag: none (gyro mode defaults to ScopeOnly; player can set Off)
+  rollout_notes: n/a until platform bridges land
