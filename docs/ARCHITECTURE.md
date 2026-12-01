@@ -19,7 +19,7 @@ Status: v3.0 (Rust stack). This is the **only** architecture document; subsystem
 | Layer | Choice | License | Status |
 |---|---|---|---|
 | Language | Rust (stable, pinned in `rust-toolchain.toml`) | MIT/Apache-2.0 | ADR-0001 |
-| Engine | **Bevy** (pin one release; currently 0.19 because lightyear supports 0.19) | MIT/Apache-2.0 | ADR-0001 — confirmed by Spike A |
+| Engine | **Bevy** (pin one release; currently 0.20.1 — newest Bevy supported by lightyear 0.31 and avian3d 0.8) | MIT/Apache-2.0 | ADR-0001 — confirmed by Spike A |
 | Fallback engine | Godot 4.6+ with godot-rust (gdext), reusing `strike-sim` | MIT / MPL-2.0 | Only if Bevy fails Spike A/B |
 | Rendering | Bevy PBR renderer (wgpu → Vulkan on Android, Metal on iOS) with tiered quality | — | — |
 | Physics | Avian 3D (ECS-native; lightyear integration) — Rapier as alternative | MIT/Apache-2.0 | Spike A |

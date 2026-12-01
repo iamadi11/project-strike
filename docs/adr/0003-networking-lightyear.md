@@ -9,7 +9,8 @@ server, UDP on LAN, later relay/WebTransport; free license; Bevy-native.
 
 ## Decision (provisional)
 **lightyear** (MIT/Apache; built on bevy_replicon for replication) with UDP transport. Version must match the pinned
-Bevy (lightyear 0.28–0.29 ↔ Bevy 0.19). LAN discovery is ours: `mdns-sd` + UDP broadcast fallback + manual IP/QR.
+Bevy: **lightyear 0.31.0 ↔ Bevy 0.20.1** (verified 2026-12-01 from crates.io dependency metadata,
+`https://crates.io/api/v1/crates/lightyear/0.31.0/dependencies`; lightyear 0.28–0.30 target Bevy 0.19). LAN discovery is ours: `mdns-sd` + UDP broadcast fallback + manual IP/QR.
 All usage confined to `strike-net`.
 
 ## Spike B pass criteria
