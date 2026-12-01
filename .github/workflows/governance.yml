@@ -26,7 +26,9 @@ concurrency:
 
 jobs:
   governance:
-    name: governance (base-judged)
+    # The verdict is the commit status "gates / governance" (updated after every review); this job only fails
+    # if it cannot judge at all, so its own check never shows a stale red verdict.
+    name: governance runner (verdict in gates / governance)
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
@@ -77,7 +79,7 @@ jobs:
           python3 tools/ci/check_test_integrity.py --head "$HEAD_SHA" || rc=1
           python3 tools/ci/check_pr_report.py --body-file "$RUNNER_TEMP/pr_body.md" || rc=1
           echo "state=$([ $rc = 0 ] && echo success || echo failure)" >> "$GITHUB_OUTPUT"
-          exit $rc
+          [ $rc = 0 ] || echo "::warning::governance verdict: failure (see gates / governance status)"
 
       - name: Report status "gates / governance" on the PR head
         if: always() && steps.pr.outputs.skip != 'true'
