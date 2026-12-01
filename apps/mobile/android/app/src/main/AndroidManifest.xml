@@ -3,6 +3,12 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
+    <!-- LAN play (docs/NETWORKING.md §2). targetSdk < 37: INTERNET also grants local-network access; do NOT
+         declare ACCESS_LOCAL_NETWORK until targeting Android 17 (API 37). -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <!-- WifiManager.MulticastLock for mDNS discovery; acquire only while browsing (battery). -->
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
+
     <application
         android:label="Project Strike"
         android:theme="@style/Theme.AppCompat.NoActionBar"
