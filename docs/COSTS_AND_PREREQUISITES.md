@@ -6,7 +6,7 @@ Target: **zero cost to develop** (ADR-0012). Planning figures checked December 2
 
 | Account | Why | Cost |
 |---|---|---|
-| GitHub | Code, CI, branch protection | Free. Public repo → standard Actions runners free. Private repo → limited free minutes; use your Mac as a self-hosted runner for heavy jobs |
+| GitHub | Code, CI, branch protection | Free. Public repo → standard Actions runners free, **including macOS** (iOS builds, ADR-0014). Private repo → limited free minutes; use your Mac as a self-hosted runner for heavy jobs |
 | Anthropic (Claude) | Claude Code (Opus) | Your existing plan |
 | Firebase (Spark, free) | Test Lab free quota; optional Crashlytics | Free within quota |
 | Sentry (Developer, free) | Crash reporting with Rust SDK (option for O4) | Free tier |
@@ -18,7 +18,7 @@ Target: **zero cost to develop** (ADR-0012). Planning figures checked December 2
 
 | | Public repo | Private repo |
 |---|---|---|
-| CI cost | Standard runners free | Free minutes then billed; offload to self-hosted Mac |
+| CI cost | Standard runners free (Linux and macOS) | Free minutes then billed (macOS ×10); offload to a self-hosted Mac under a dedicated user |
 | Code visibility | Anyone can read/fork (license choice matters) | Private |
 | Recommendation | Fine if you're comfortable open-sourcing the code (assets can stay in a private LFS/submodule) | Choose if you want to keep it closed; run nightly/release on your Mac |
 
@@ -41,6 +41,5 @@ Target: **zero cost to develop** (ADR-0012). Planning figures checked December 2
 | `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASS`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASS` | `release` | M7 |
 | `PLAY_SERVICE_ACCOUNT_JSON` | `release` | M7 |
 | `APPSTORE_CONNECT_API_KEY_ID`, `APPSTORE_CONNECT_ISSUER_ID`, `APPSTORE_CONNECT_API_KEY_P8` | `release` | M7 |
-| `RUNNER_STATUS_TOKEN` (fine-grained, Administration: read-only; lets nightly see if the Mac runner is online) | repo | M1 |
 | `FIREBASE_SERVICE_ACCOUNT_JSON` | `ci` | M5 |
 | `SENTRY_DSN` (not secret, but kept out of code) | `ci` | M2 |

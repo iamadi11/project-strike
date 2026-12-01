@@ -1,6 +1,6 @@
 # Nightly tier on dev HEAD — PROTECTED.
-# Linux gates run on GitHub runners; G6.build-ios runs on the owner's self-hosted Mac (label mac-self).
-# If no Mac runner is online the iOS part is skipped, so G6.build-ios reports not_executed (= fail).
+# Linux gates and G6.build-ios run in parallel on GitHub-hosted runners (ubuntu-24.04 / macos-26 — free for
+# public repositories, ADR-0014) against the same dev commit; the verdict job merges both partial reports.
 name: nightly
 
 on:
@@ -19,20 +19,28 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  linux:
-    name: nightly / linux
+  ref:
+    name: nightly / pick dev commit
     runs-on: ubuntu-24.04
-    timeout-minutes: 180
     outputs:
       sha: ${{ steps.sha.outputs.sha }}
     steps:
+      - id: sha
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: echo "sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/dev" --jq .sha)" >> "$GITHUB_OUTPUT"
+
+  linux:
+    name: nightly / linux
+    needs: ref
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: dev
+          ref: ${{ needs.ref.outputs.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - id: sha
-        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - name: Rust toolchain (rust-toolchain.toml)
         run: rustup toolchain install && rustup show active-toolchain
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -68,6 +76,8 @@ jobs:
           echo "ANDROID_NDK_HOME=${ANDROID_NDK_LATEST_HOME:?runner image has no Android NDK}" >> "$GITHUB_ENV"
           echo "ANDROID_HOME=${ANDROID_HOME:-$ANDROID_SDK_ROOT}" >> "$GITHUB_ENV"
       - name: Nightly gates (all but iOS)
+        env:
+          STRIKE_SHA: ${{ needs.ref.outputs.sha }}
         run: python3 tools/ci/run_gates.py --tier nightly --skip G6.build-ios --json reports/gates/nightly-linux.json || true
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
@@ -76,38 +86,26 @@ jobs:
           path: reports/gates/
           retention-days: 30
 
-  mac-runner:
-    name: nightly / mac runner online?
-    runs-on: ubuntu-24.04
-    outputs:
-      online: ${{ steps.probe.outputs.online }}
-    steps:
-      - id: probe
-        env:
-          # Fine-grained PAT, this repo only, "Administration: read-only" (SETUP.md §6). Absent => offline.
-          GH_TOKEN: ${{ secrets.RUNNER_STATUS_TOKEN }}
-        run: |
-          online=false
-          if [ -n "$GH_TOKEN" ]; then
-            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runners" \
-                  --jq '[.runners[] | select(.status == "online") | select(any(.labels[]; .name == "mac-self"))] | length' || echo 0)
-            [ "$n" -gt 0 ] && online=true
-          fi
-          echo "online=$online" >> "$GITHUB_OUTPUT"
-          echo "mac-self online: $online"
-
   ios:
     name: nightly / ios
-    needs: [mac-runner, linux]
-    if: needs.mac-runner.outputs.online == 'true'
-    runs-on: [self-hosted, macOS, mac-self]
-    timeout-minutes: 90
+    needs: ref
+    runs-on: macos-26
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.linux.outputs.sha }}
+          ref: ${{ needs.ref.outputs.sha }}
           persist-credentials: false
+      - name: Rust toolchain (rust-toolchain.toml, incl. iOS targets)
+        run: rustup toolchain install && rustup show active-toolchain
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: just@1.59.0
+      - name: Xcode in use
+        run: xcodebuild -version
       - name: iOS gate
+        env:
+          STRIKE_SHA: ${{ needs.ref.outputs.sha }}
         run: python3 tools/ci/run_gates.py --tier nightly --only G6.build-ios --json reports/gates/nightly-ios.json || true
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
@@ -118,7 +116,7 @@ jobs:
 
   verdict:
     name: nightly / verdict
-    needs: [linux, mac-runner, ios]
+    needs: [ref, linux, ios]
     if: always()
     runs-on: ubuntu-24.04
     permissions:
@@ -127,7 +125,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.linux.outputs.sha || 'dev' }}
+          ref: ${{ needs.ref.outputs.sha || 'dev' }}
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -155,7 +153,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          NIGHTLY_SHA: ${{ needs.linux.outputs.sha }}
+          NIGHTLY_SHA: ${{ needs.ref.outputs.sha }}
         run: |
           gh label create nightly-red --color B60205 --description "Nightly tier is red" 2>/dev/null || true
           summary=$(cat reports/gates/nightly-*.md 2>/dev/null | tail -n 60)

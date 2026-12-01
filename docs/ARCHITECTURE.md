@@ -33,7 +33,7 @@ Status: v3.0 (Rust stack). This is the **only** architecture document; subsystem
 | Tests | `cargo nextest`, `proptest`, `insta`, `criterion`, StrikeTestLab (Rust crate) | MIT/Apache-2.0 | — |
 | Quality | `rustfmt`, `clippy -D warnings`, `cargo-deny`, `cargo-llvm-cov`, `cargo-machete`, `gitleaks` | free | — |
 | Task runner | `just` (Justfile) | CC0 | — |
-| CI | GitHub Actions (public repo = free) + self-hosted runner on owner's Mac for iOS | — | ADR-0005 |
+| CI | GitHub Actions on GitHub-hosted runners: ubuntu-24.04 + macos-26 for iOS (public repo = free) | — | ADR-0005, ADR-0014 |
 | Backend (post-v1) | Rust (axum + sqlx + PostgreSQL) | MIT/Apache, PostgreSQL License | deferred |
 
 Bevy ships breaking releases every ~3–4 months. **Rule:** pin one Bevy version for the whole workspace; upgrade only

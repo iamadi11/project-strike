@@ -4,7 +4,7 @@
     python3 tools/ci/run_gates.py --tier pr|nightly|release [--json OUT] [--gates quality/gates.yaml]
                                   [--only ID ...] [--skip ID ...] [--merge PART.json ...]
 
---only/--skip run a subset (e.g. the iOS gate on the self-hosted Mac); --merge combines partial reports
+--only/--skip run a subset (e.g. the iOS gate on a macOS runner); --merge combines partial reports
 into the tier verdict without running anything — an active gate missing from every part is not_executed.
 
 Gate active  <=> index(current_milestone) >= index(active_from) and tier in gate.tiers.

@@ -133,7 +133,7 @@ gates:
     tiers: [nightly, release]
     command: just build-server
   - id: G6.build-ios
-    name: iOS build (Xcode archive on self-hosted Mac runner)
+    name: iOS build (Xcode, GitHub-hosted macOS runner)
     active_from: M1
     tiers: [nightly, release]
     command: just build-ios

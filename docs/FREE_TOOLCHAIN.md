@@ -25,7 +25,7 @@ Everything here is free to use for development (ADR-0012). Verify each license a
 rustfmt, clippy, cargo-nextest, proptest, insta (snapshots), criterion (benches), cargo-llvm-cov (coverage),
 cargo-deny (licenses/advisories/bans), cargo-audit, cargo-machete (unused deps), typos-cli, gitleaks (secrets),
 just (task runner), sccache + mold/lld (faster builds), GitHub Actions (free on public repos; 2,000 min/month on
-private Free plan — verify), self-hosted runner on your Mac (iOS builds, heavy jobs), Firebase Test Lab free quota
+private Free plan — verify), GitHub-hosted macOS runners for iOS builds (free on public repos, ADR-0014; a self-hosted Mac only if the repo goes private), Firebase Test Lab free quota
 (small number of physical-device runs per day — Release tier only).
 
 ## 3. Content creation (desktop apps, not shipped → GPL is fine)

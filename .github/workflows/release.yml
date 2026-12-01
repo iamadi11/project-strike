@@ -142,30 +142,10 @@ jobs:
           path: reports/gates/
           retention-days: 90
 
-  mac-runner:
-    name: release / mac runner online?
-    needs: preflight
-    runs-on: ubuntu-24.04
-    outputs:
-      online: ${{ steps.probe.outputs.online }}
-    steps:
-      - id: probe
-        env:
-          GH_TOKEN: ${{ secrets.RUNNER_STATUS_TOKEN }}
-        run: |
-          online=false
-          if [ -n "$GH_TOKEN" ]; then
-            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runners" \
-                  --jq '[.runners[] | select(.status == "online") | select(any(.labels[]; .name == "mac-self"))] | length' || echo 0)
-            [ "$n" -gt 0 ] && online=true
-          fi
-          echo "online=$online" >> "$GITHUB_OUTPUT"
-
   gates-ios:
     name: release / gates ios
-    needs: [preflight, mac-runner]
-    if: needs.mac-runner.outputs.online == 'true'
-    runs-on: [self-hosted, macOS, mac-self]
+    needs: preflight
+    runs-on: macos-26   # GitHub-hosted, free for public repositories (ADR-0014)
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -178,6 +158,11 @@ jobs:
           git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
           rm -rf tools/ci .config .cargo
           git checkout origin/main -- quality/gates.yaml tools/ci Justfile .config/nextest.toml .cargo/config.toml rust-toolchain.toml
+      - name: Rust toolchain (rust-toolchain.toml, incl. iOS targets)
+        run: rustup toolchain install && rustup show active-toolchain
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: just@1.59.0
       - name: iOS gate
         env:
           STRIKE_SHA: ${{ inputs.rc_sha }}
@@ -191,7 +176,7 @@ jobs:
 
   verdict:
     name: release / verdict
-    needs: [preflight, gates, mac-runner, gates-ios]
+    needs: [preflight, gates, gates-ios]
     if: always() && needs.preflight.result == 'success'
     runs-on: ubuntu-24.04
     steps:
