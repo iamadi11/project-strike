@@ -10,7 +10,7 @@
 # Exit code 78 = "not executed" (e.g. missing tooling) and is ALSO treated as a failure.
 
 schema_version: 1
-current_milestone: M0
+current_milestone: M1
 milestones: [M0, M1, M2, M3, M4, M5, M6, M7, M8, M9, M10]
 
 gates:
