@@ -1,23 +1,23 @@
 # Governance files — PROTECTED. Every path in quality/protected-paths.txt must be listed here.
-# Owner: replace @OWNER with your GitHub username (SETUP.md §3). "Require review from Code Owners" on dev/main
+# Owner: replace @iamadi11 with your GitHub username (SETUP.md §3). "Require review from Code Owners" on dev/main
 # makes these approvals mandatory.
-/AGENTS.md                      @OWNER
-/CLAUDE.md                      @OWNER
-/.claude/settings.json          @OWNER
-/.claude/hooks/                 @OWNER
-/.github/                       @OWNER
-/quality/gates.yaml             @OWNER
-/quality/protected-paths.txt    @OWNER
-/tools/ci/                      @OWNER
-/docs/adr/                      @OWNER
-/strike                         @OWNER
-/deny.toml                      @OWNER
-/rust-toolchain.toml            @OWNER
-/.config/nextest.toml           @OWNER
-/Justfile                       @OWNER
-/.cargo/config.toml             @OWNER
-/clippy.toml                    @OWNER
-/.clippy.toml                   @OWNER
-/rustfmt.toml                   @OWNER
-/.rustfmt.toml                  @OWNER
-/.gitleaks*                     @OWNER
+/AGENTS.md                      @iamadi11
+/CLAUDE.md                      @iamadi11
+/.claude/settings.json          @iamadi11
+/.claude/hooks/                 @iamadi11
+/.github/                       @iamadi11
+/quality/gates.yaml             @iamadi11
+/quality/protected-paths.txt    @iamadi11
+/tools/ci/                      @iamadi11
+/docs/adr/                      @iamadi11
+/strike                         @iamadi11
+/deny.toml                      @iamadi11
+/rust-toolchain.toml            @iamadi11
+/.config/nextest.toml           @iamadi11
+/Justfile                       @iamadi11
+/.cargo/config.toml             @iamadi11
+/clippy.toml                    @iamadi11
+/.clippy.toml                   @iamadi11
+/rustfmt.toml                   @iamadi11
+/.rustfmt.toml                  @iamadi11
+/.gitleaks*                     @iamadi11
