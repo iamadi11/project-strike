@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # OWNER RUNS THIS — Claude must never run it (AGENTS.md §10). Configures branch protection per SETUP.md §4.
-#   tools/setup/protect_branches.sh <owner>/<repo> <release-app-slug>
+#   tools/setup/protect_branches.sh <owner>/<repo> <release-app-id>
+# <release-app-id> is the numeric "App ID" from the App's settings page (private Apps can't be looked up by slug).
 # Precondition: main already contains the merged bootstrap (release.yml must exist on main — SETUP.md §2).
 # dev : PR required, status checks "gates / pr" + "gates / governance" (strict), Code Owner review, stale approvals dismissed,
 #       admins included, no force-push, no deletion.
@@ -8,8 +9,9 @@
 #       (Restricting pushes to specific actors requires an organization-owned repo or GitHub's rulesets on
 #        personal repos; on a personal repo this script falls back to a ruleset — see the end of the file.)
 set -euo pipefail
-repo="${1:?usage: $0 <owner>/<repo> <release-app-slug>}"
-app="${2:?usage: $0 <owner>/<repo> <release-app-slug>}"
+repo="${1:?usage: $0 <owner>/<repo> <release-app-id>}"
+app_id="${2:?usage: $0 <owner>/<repo> <release-app-id>}"
+[[ "$app_id" =~ ^[0-9]+$ ]] || { echo "release-app-id must be the numeric App ID" >&2; exit 1; }
 gh api "repos/$repo/contents/.github/workflows/release.yml?ref=main" >/dev/null 2>&1 || {
   echo "main does not contain .github/workflows/release.yml — fast-forward main to the bootstrap first (SETUP.md §2)" >&2; exit 1; }
 
@@ -32,7 +34,6 @@ gh api -X PUT "repos/$repo/branches/dev/protection" --input - <<JSON
 JSON
 
 echo "Protecting main on $repo (ruleset: only the release app may update it)"
-app_id=$(gh api "apps/$app" --jq .id)
 gh api -X POST "repos/$repo/rulesets" --input - <<JSON
 {
   "name": "main: release app only",
