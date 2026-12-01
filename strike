@@ -1,0 +1,264 @@
+#!/usr/bin/env bash
+# strike — owner-facing CLI for Project Strike (PROTECTED). Thin wrapper over git, gh, just and headless
+# Claude Code; CI stays the judge. See docs/AI_OPERATIONS.md.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "$ROOT"
+
+# Budgets (docs/AI_OPERATIONS.md §5). Override via env for one run.
+MAX_TURNS="${STRIKE_MAX_TURNS:-200}"            # stated to Claude in the prompt (no documented CLI flag)
+MAX_WALL_S="${STRIKE_MAX_WALL_S:-10800}"        # 3 h, enforced here
+MAX_CONCURRENT="${STRIKE_MAX_CONCURRENT:-3}"
+MODEL="${STRIKE_MODEL:-opus}"
+EFFORT="${STRIKE_EFFORT:-high}"
+WT_ROOT="${STRIKE_WORKTREES:-$ROOT/../strike-wt}"
+# Files only one open PR may touch at a time (AI_OPERATIONS.md §4).
+SHARED_RE='^(Cargo\.toml|Cargo\.lock|rust-toolchain\.toml|crates/strike-proto/|apps/mobile/(android|ios)/|quality/)'
+
+die()  { echo "strike: $*" >&2; exit 1; }
+have() { command -v "$1" >/dev/null 2>&1; }
+need() { have "$1" || die "'$1' not found — run ./strike doctor"; }
+
+usage() {
+  cat <<'EOF'
+Usage: ./strike <command> [args]
+
+  status                      milestone, active gates, open PRs, red checks, needs-owner items
+  doctor                      check toolchain, Rust targets, SDKs, gh auth
+  verify [pr|nightly|release] run a gate tier locally and print the report
+  develop "<request>" [--crates a,b]   headless Claude (implement-feature) on a feat/* worktree -> PR
+  fix "<bug>" [--crates a,b]           headless Claude (fix-bug) on a fix/* worktree -> PR
+  ship [sha]                  ask CI to release dev HEAD (or <sha>): release.yml runs from main
+  maintain                    headless Claude (maintain): triage nightly/crashes/deps -> fix/* PRs
+  backlog [n]                 work the next n (default 1) items of docs/BACKLOG.md via develop
+  propose-governance "<change>"  headless Claude edits protected files on a gov/* branch -> PR for owner review
+EOF
+}
+
+milestone() { sed -n 's/^current_milestone:[[:space:]]*\([A-Za-z0-9]*\).*/\1/p' quality/gates.yaml; }
+
+slugify() {
+  printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/^-+//; s/-+$//' | cut -c1-40 | sed -E 's/-+$//'
+}
+
+cmd_status() {
+  echo "== Project Strike — milestone $(milestone)"
+  python3 - <<'PY'
+import sys
+sys.path.insert(0, "tools/ci")
+import yamlmini, run_gates
+cfg = yamlmini.load_file("quality/gates.yaml")
+for tier in run_gates.TIERS:
+    active, _ = run_gates.select(cfg, tier)
+    print(f"  {tier:8} {len(active):2} active: {', '.join(g['id'] for g in active) or '-'}")
+PY
+  echo "== local: branch $(git rev-parse --abbrev-ref HEAD) @ $(git rev-parse --short HEAD)$( [ -n "$(git status --porcelain)" ] && echo ' (dirty)')"
+  local latest
+  latest=$(ls -t reports/gates/*.json 2>/dev/null | head -1 || true)
+  if [ -n "$latest" ]; then
+    python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); print(f"  last local verify: {r[\"tier\"]} {r[\"sha\"]} -> {r[\"verdict\"]}")' "$latest"
+  fi
+  if ls reports/failures/*.md >/dev/null 2>&1; then
+    echo "== failure reports:"; ls -1t reports/failures/*.md | head -5 | sed 's/^/  /'
+  fi
+  if ! have gh || ! gh auth status >/dev/null 2>&1 || ! git remote get-url origin >/dev/null 2>&1; then
+    echo "== GitHub: not available (no gh auth or no origin remote) — see SETUP.md §2"
+    return 0
+  fi
+  echo "== open PRs:"
+  gh pr list --state open --limit 20 --json number,title,headRefName,isDraft,statusCheckRollup \
+    --jq '.[] | "  #\(.number) \(.headRefName) \(if .isDraft then "[draft] " else "" end)\(.title) — checks: \([.statusCheckRollup[]?.conclusion // "PENDING"] | unique | join(","))"' || true
+  echo "== needs-owner:"
+  gh issue list --state open --label needs-owner --limit 10 --json number,title --jq '.[] | "  issue #\(.number) \(.title)"' 2>/dev/null || true
+  gh pr list --state open --label needs-owner --limit 10 --json number,title --jq '.[] | "  PR #\(.number) \(.title)"' 2>/dev/null || true
+  echo "== latest nightly / release runs:"
+  for wf in nightly.yml release.yml; do
+    gh run list --workflow "$wf" --limit 1 --json conclusion,status,headSha,createdAt \
+      --jq ".[] | \"  $wf: \(.status)/\(.conclusion // \"-\") @ \(.headSha[0:12]) \(.createdAt)\"" 2>/dev/null || echo "  $wf: no runs"
+  done
+}
+
+cmd_doctor() {
+  local missing=0
+  check() { # name, command, hint
+    if eval "$2" >/dev/null 2>&1; then printf '  ok       %s\n' "$1"; else printf '  MISSING  %s — %s\n' "$1" "$3"; missing=1; fi
+  }
+  echo "== tools"
+  check "rustup"          "have rustup"            "https://rustup.rs"
+  check "pinned toolchain" "rustup run \$(sed -n 's/^channel *= *\"\\(.*\\)\"/\\1/p' rust-toolchain.toml) rustc --version" "rustup toolchain install"
+  check "just"            "have just"              "brew install just"
+  check "cargo-nextest"   "have cargo-nextest"     "brew install cargo-nextest"
+  check "cargo-deny"      "have cargo-deny"        "brew install cargo-deny"
+  check "gitleaks"        "have gitleaks"          "brew install gitleaks"
+  check "git-lfs"         "git lfs version"        "brew install git-lfs && git lfs install"
+  check "gh"              "have gh"                "brew install gh"
+  check "gh auth"         "gh auth status"         "gh auth login"
+  check "python3 >= 3.10" "python3 -c 'import sys; assert sys.version_info >= (3, 10)'" "install Python 3.10+"
+  check "claude"          "have claude"            "https://claude.com/claude-code"
+  echo "== Rust targets"
+  for t in aarch64-linux-android aarch64-apple-ios aarch64-apple-ios-sim; do
+    check "$t" "rustup target list --installed | grep -qx $t" "rustup target add $t"
+  done
+  echo "== Android (Gradle + cargo-ndk)"
+  check "cargo-ndk"       "have cargo-ndk"         "cargo install cargo-ndk --version 4.1.2 --locked"
+  check "ANDROID_HOME"    "test -d \"\${ANDROID_HOME:-\${ANDROID_SDK_ROOT:-/nonexistent}}\"" "install Android Studio, export ANDROID_HOME=~/Library/Android/sdk"
+  check "ANDROID_NDK_HOME" "test -d \"\${ANDROID_NDK_HOME:-\${ANDROID_NDK_ROOT:-/nonexistent}}\"" "SDK Manager -> NDK; export ANDROID_NDK_HOME=\$ANDROID_HOME/ndk/<version>"
+  check "java 17-21"      "java -version 2>&1 | grep -Eq 'version \"(17|18|19|20|21)'" "Gradle 8.6 needs JDK 17-21 (e.g. Android Studio's JBR)"
+  echo "== iOS"
+  check "xcodebuild"      "xcodebuild -version"    "install Xcode from the App Store"
+  echo "== repo"
+  check "origin remote"   "git remote get-url origin" "SETUP.md §2"
+  check "CODEOWNERS owner set" "! grep -q '@OWNER' .github/CODEOWNERS" "SETUP.md §3"
+  [ "$missing" = 0 ] && echo "doctor: all good" || { echo "doctor: some items missing (gates that need them report not_executed)"; return 1; }
+}
+
+cmd_verify() {
+  local tier="${1:-pr}"
+  python3 tools/ci/run_gates.py --tier "$tier"
+}
+
+# Open-PR overlap guard: refuses if a requested crate (or a shared file) is already being changed.
+check_overlap() {
+  local crates="$1"
+  have gh && gh auth status >/dev/null 2>&1 && git remote get-url origin >/dev/null 2>&1 || {
+    echo "strike: warning — GitHub unavailable, cannot check open-PR overlap" >&2; return 0; }
+  local open busy
+  open=$(gh pr list --state open --json number --jq 'length')
+  [ "$open" -lt "$MAX_CONCURRENT" ] || die "$open open PRs (limit $MAX_CONCURRENT) — wait for merges"
+  busy=$(gh pr list --state open --limit 50 --json number,files \
+    --jq '.[] | .number as $n | .files[].path | "\($n) \(.)"')
+  BUSY_CRATES=$(awk '{print $2}' <<<"$busy" | sed -n 's#^crates/\([^/]*\)/.*#\1#p' | sort -u | paste -sd, -)
+  if [ -n "$crates" ]; then
+    local c
+    for c in ${crates//,/ }; do
+      grep -q " crates/$c/" <<<"$busy" && die "crate $c is changed by an open PR: $(grep " crates/$c/" <<<"$busy" | awk '{print "#"$1}' | sort -u | paste -sd' ' -)"
+    done
+  fi
+  if awk '{print $2}' <<<"$busy" | grep -Eq "$SHARED_RE"; then
+    SHARED_BUSY=1
+  fi
+  return 0
+}
+
+run_claude() { # kind skill request crates
+  local kind="$1" skill="$2" request="$3" crates="${4:-}"
+  need git; need claude; need gh
+  BUSY_CRATES=""; SHARED_BUSY=0
+  check_overlap "$crates"
+  local slug branch wt ts log base
+  slug="$(slugify "$request")"; [ -n "$slug" ] || die "empty request"
+  branch="$kind/$slug"
+  wt="$WT_ROOT/$slug"
+  ts="$(date -u +%Y%m%dT%H%M%SZ)"
+  log="$ROOT/reports/runs/$ts-$slug.json"
+  mkdir -p "$ROOT/reports/runs" "$WT_ROOT"
+  git fetch --quiet origin dev
+  base="origin/dev"
+  [ -e "$wt" ] && die "worktree $wt already exists"
+  git worktree add -q -b "$branch" "$wt" "$base"
+  echo "strike: $kind run '$request' on $branch in $wt (log: $log)"
+
+  local prompt shared_note
+  shared_note="free, but keep changes minimal"
+  [ "$SHARED_BUSY" = 1 ] && shared_note="BUSY in another open PR — do not touch"
+  read -r -d '' prompt <<EOF || true
+Use the \`$skill\` skill (.claude/skills/$skill/SKILL.md) for this request:
+
+$request
+
+Constraints for this run:
+- Work only in this worktree on branch \`$branch\` (base: $base). Never push to dev or main.
+- Budget: at most $MAX_TURNS turns and $((MAX_WALL_S / 60)) minutes. If it won't fit, split the work, push WIP as a draft PR and report.
+- Crates changed by other open PRs (do not touch): ${BUSY_CRATES:-none}.
+- Shared files (workspace Cargo.toml/Cargo.lock, strike-proto, rust-toolchain.toml, apps/mobile platform config, quality/): $shared_note
+- Finish by opening a PR with the filled report block and enabling auto-merge (gh pr merge --auto --squash), unless the skill says to stop with needs-owner.
+EOF
+  local status=0
+  ( cd "$wt" && python3 - "$MAX_WALL_S" "$log" claude -p "$prompt" --model "$MODEL" --effort "$EFFORT" \
+      --output-format json --permission-mode dontAsk <<'PY'
+import subprocess, sys
+timeout, log, cmd = int(sys.argv[1]), sys.argv[2], sys.argv[3:]
+with open(log, "w") as fh:
+    try:
+        sys.exit(subprocess.run(cmd, stdout=fh, timeout=timeout).returncode)
+    except subprocess.TimeoutExpired:
+        print(f"strike: wall-clock budget ({timeout}s) exceeded", file=sys.stderr)
+        sys.exit(124)
+PY
+  ) || status=$?
+  echo "strike: claude exited $status; log $log"
+  if [ "$status" = 124 ]; then
+    echo "strike: budget exceeded — pushing WIP as a draft PR" >&2
+    ( cd "$wt" && git add -A && git commit -qm "WIP: $request (budget exceeded)" || true
+      git push -q -u origin "$branch" && gh pr create --draft --base dev --head "$branch" \
+        --title "WIP: $request" --body "Run exceeded the wall-clock budget. Log: reports/runs/$(basename "$log")" ) || true
+  fi
+  echo "strike: worktree kept at $wt (remove after merge: git worktree remove $wt)"
+  return "$status"
+}
+
+parse_crates() { # sets CRATES from --crates a,b
+  CRATES=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --crates) CRATES="${2:?--crates needs a value}"; shift 2 ;;
+      *) die "unknown option $1" ;;
+    esac
+  done
+}
+
+cmd_develop() { local req="${1:?usage: ./strike develop \"<request>\"}"; shift; parse_crates "$@"; run_claude feat implement-feature "$req" "$CRATES"; }
+cmd_fix()     { local req="${1:?usage: ./strike fix \"<bug>\"}"; shift; parse_crates "$@"; run_claude fix fix-bug "$req" "$CRATES"; }
+cmd_maintain() { run_claude fix maintain "maintenance cycle $(date -u +%Y-%m-%d)"; }
+
+cmd_propose_governance() {
+  local req="${1:?usage: ./strike propose-governance \"<change>\"}"
+  # The protect-paths hook allows edits only with STRIKE_GOVERNANCE=1; the PR still needs owner approval
+  # (CODEOWNERS + G0.protected-paths), so this does not bypass governance — it only lets Claude draft it.
+  STRIKE_GOVERNANCE=1 run_claude gov implement-feature "Governance proposal (owner approval required, do NOT enable auto-merge): $req"
+}
+
+cmd_ship() {
+  need gh
+  local sha="${1:-}"
+  git fetch --quiet origin dev main
+  [ -n "$sha" ] || sha="$(git rev-parse origin/dev)"
+  sha="$(git rev-parse "$sha^{commit}")"
+  git merge-base --is-ancestor "$sha" origin/dev || die "$sha is not on origin/dev"
+  echo "strike: requesting release of $sha (release.yml runs from main; CI decides)"
+  gh workflow run release.yml --ref main -f rc_sha="$sha"
+  echo "strike: dispatched. Watch: gh run list --workflow release.yml --limit 1"
+}
+
+cmd_backlog() {
+  local n="${1:-1}" i=0 item
+  [[ "$n" =~ ^[0-9]+$ ]] || die "backlog count must be a number"
+  local m; m="$(milestone)"
+  while IFS= read -r item; do
+    [ "$i" -lt "$n" ] || break
+    i=$((i + 1))
+    echo "strike: backlog item $i/$n: $item"
+    run_claude feat implement-feature "Backlog item from docs/BACKLOG.md: $item" || { echo "strike: stopping backlog (run failed / needs-owner)"; return 1; }
+  done < <(awk -v m="## $m " 'index($0, m) == 1 {f = 1; next} /^## / {f = 0} f && /^- \[ \]/ {sub(/^- \[ \] /, ""); print}' docs/BACKLOG.md)
+  [ "$i" -gt 0 ] || echo "strike: no open backlog items for $m"
+}
+
+main() {
+  local cmd="${1:-}"; [ $# -gt 0 ] && shift
+  case "$cmd" in
+    status)             cmd_status "$@" ;;
+    doctor)             cmd_doctor "$@" ;;
+    verify)             cmd_verify "$@" ;;
+    develop)            cmd_develop "$@" ;;
+    fix)                cmd_fix "$@" ;;
+    ship)               cmd_ship "$@" ;;
+    maintain)           cmd_maintain "$@" ;;
+    backlog)            cmd_backlog "$@" ;;
+    propose-governance) cmd_propose_governance "$@" ;;
+    ""|-h|--help|help)  usage ;;
+    *)                  usage; die "unknown command '$cmd'" ;;
+  esac
+}
+
+main "$@"
