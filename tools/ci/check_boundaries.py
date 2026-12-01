@@ -46,7 +46,7 @@ EXTERNAL_ALLOW = {
     "strike-data": {"serde", "ron"},
 }
 FORBIDDEN_PURE = re.compile(r"^(bevy.*|lightyear.*|avian.*|tokio.*|async-.*|mdns-sd|reqwest|hyper.*|socket2|mio)$")
-NET_ONLY = re.compile(r"^(lightyear.*|mdns-sd)$")
+NET_ONLY = re.compile(r"^(lightyear.*|mdns-sd|tokio.*|mio|socket2|quinn.*|async-net|async-io|smol|reqwest|hyper.*|ureq|tungstenite.*|renet.*|bevy_replicon.*|naia.*|laminar|webrtc.*|wtransport)$")
 APPS = {"strike-server", "strike-desktop", "strike-mobile"}
 
 

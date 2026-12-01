@@ -68,6 +68,7 @@ jobs:
           [ "$blockers" = "0" ] || { echo "::error::$blockers open needs-owner release blockers"; exit 1; }
 
           version=$(git show "$RC_SHA:Cargo.toml" | python3 -c 'import sys,tomllib; print(tomllib.loads(sys.stdin.read())["workspace"]["package"]["version"])')
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::workspace version must be MAJOR.MINOR.PATCH"; exit 1; }
           git fetch --tags --quiet origin
           if git rev-parse -q --verify "refs/tags/v$version" >/dev/null; then echo "::error::v$version already released — bump [workspace.package] version"; exit 1; fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
@@ -98,7 +99,14 @@ jobs:
       - name: Use main's judge
         run: |
           git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
-          git checkout origin/main -- quality/gates.yaml quality/protected-paths.txt tools/ci Justfile deny.toml .config/nextest.toml
+          # Replace (not overlay) the judge: RC-only files under tools/ci must not survive.
+          rm -rf tools/ci .config .cargo
+          git checkout origin/main -- quality/gates.yaml quality/protected-paths.txt tools/ci Justfile deny.toml \
+            .config/nextest.toml .cargo/config.toml rust-toolchain.toml
+          # Residual risk: RC build scripts/tests run in this job and could rewrite judge files on disk.
+          # Make them read-only and record hashes; the last step re-checks them.
+          chmod -R a-w tools/ci quality Justfile deny.toml .config .cargo rust-toolchain.toml
+          git ls-files -s tools/ci quality Justfile deny.toml .config .cargo rust-toolchain.toml > "$RUNNER_TEMP/judge.index"
           echo "STRIKE_BASE_REF=origin/main" >> "$GITHUB_ENV"
       - name: Rust toolchain (rust-toolchain.toml)
         run: rustup toolchain install && rustup show active-toolchain
@@ -119,10 +127,90 @@ jobs:
         run: |
           echo "ANDROID_NDK_HOME=${ANDROID_NDK_LATEST_HOME:?runner image has no Android NDK}" >> "$GITHUB_ENV"
           echo "ANDROID_HOME=${ANDROID_HOME:-$ANDROID_SDK_ROOT}" >> "$GITHUB_ENV"
-      - name: Release tier gates
+      - name: Release tier gates (all but iOS)
         env:
           STRIKE_SHA: ${{ inputs.rc_sha }}
-        run: python3 tools/ci/run_gates.py --tier release --json reports/gates/release.json
+        run: python3 tools/ci/run_gates.py --tier release --skip G6.build-ios --json reports/gates/release-linux.json || true
+      - name: Judge files unchanged during the run
+        run: |
+          git add -A -- tools/ci quality Justfile deny.toml .config .cargo rust-toolchain.toml 2>/dev/null || true
+          git ls-files -s tools/ci quality Justfile deny.toml .config .cargo rust-toolchain.toml | diff - "$RUNNER_TEMP/judge.index"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: release-gates-linux
+          path: reports/gates/
+          retention-days: 90
+
+  mac-runner:
+    name: release / mac runner online?
+    needs: preflight
+    runs-on: ubuntu-24.04
+    outputs:
+      online: ${{ steps.probe.outputs.online }}
+    steps:
+      - id: probe
+        env:
+          GH_TOKEN: ${{ secrets.RUNNER_STATUS_TOKEN }}
+        run: |
+          online=false
+          if [ -n "$GH_TOKEN" ]; then
+            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runners" \
+                  --jq '[.runners[] | select(.status == "online") | select(any(.labels[]; .name == "mac-self"))] | length' || echo 0)
+            [ "$n" -gt 0 ] && online=true
+          fi
+          echo "online=$online" >> "$GITHUB_OUTPUT"
+
+  gates-ios:
+    name: release / gates ios
+    needs: [preflight, mac-runner]
+    if: needs.mac-runner.outputs.online == 'true'
+    runs-on: [self-hosted, macOS, mac-self]
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.rc_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Use main's judge
+        run: |
+          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+          rm -rf tools/ci .config .cargo
+          git checkout origin/main -- quality/gates.yaml tools/ci Justfile .config/nextest.toml .cargo/config.toml rust-toolchain.toml
+      - name: iOS gate
+        env:
+          STRIKE_SHA: ${{ inputs.rc_sha }}
+        run: python3 tools/ci/run_gates.py --tier release --only G6.build-ios --json reports/gates/release-ios.json || true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: release-gates-ios
+          path: reports/gates/
+          retention-days: 90
+
+  verdict:
+    name: release / verdict
+    needs: [preflight, gates, mac-runner, gates-ios]
+    if: always() && needs.preflight.result == 'success'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-gates-*
+          path: parts
+      - name: Merge (main's runner; missing parts count as not_executed)
+        env:
+          STRIKE_SHA: ${{ inputs.rc_sha }}
+        run: |
+          shopt -s nullglob globstar
+          parts=(parts/**/release-linux.json parts/**/release-ios.json)
+          if [ ${#parts[@]} -eq 0 ]; then echo '{"results": []}' > empty.json; parts=(empty.json); fi
+          python3 tools/ci/run_gates.py --tier release --merge "${parts[@]}" --json reports/gates/release.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -167,7 +255,6 @@ jobs:
           mkdir -p dist
           cp target/release/strike-server "dist/strike-server-linux-x64"
           cp apps/mobile/android/app/build/outputs/bundle/release/*.aab dist/
-          cp apps/mobile/android/app/build/outputs/apk/debug/*.apk dist/
           (cd dist && sha256sum -- * > SHA256SUMS && cat SHA256SUMS)
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -178,7 +265,7 @@ jobs:
   # 6–8: report, fast-forward main, tag + GitHub Release
   promote:
     name: release / promote
-    needs: [preflight, gates, build]
+    needs: [preflight, verdict, build]
     runs-on: ubuntu-24.04
     environment: release
     steps:
@@ -241,7 +328,7 @@ jobs:
 
   reject:
     name: release / reject RC
-    needs: [preflight, gates, build, promote]
+    needs: [preflight, gates, gates-ios, verdict, build, promote]
     if: failure() && needs.preflight.result == 'success'
     runs-on: ubuntu-24.04
     environment: release

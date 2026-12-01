@@ -8,7 +8,11 @@ See `docs/COSTS_AND_PREREQUISITES.md` §3 (rustup + targets, Android Studio/NDK,
 Claude Code). Run `./strike doctor` afterwards — it reports anything missing.
 
 ## 2. Create the GitHub repository
+First put the reviewed bootstrap on `main` (the release workflow, judge and CODEOWNERS must exist on `main`
+before it is locked — afterwards only the release app can update it). Replace `@OWNER` in `.github/CODEOWNERS`
+before this (§3).
 ```bash
+git switch main && git merge --ff-only bootstrap/m0
 gh repo create project-strike --public   # or --private (see COSTS doc §2)
 git remote add origin git@github.com:<you>/project-strike.git
 git push -u origin main
@@ -30,9 +34,10 @@ gh repo edit --default-branch dev --enable-auto-merge --delete-branch-on-merge
 tools/setup/protect_branches.sh <you>/project-strike <release-app-slug>
 ```
 It configures:
-- `dev`: require PR, require status check `gates / pr`, require Code Owner review, dismiss stale approvals,
+- `dev`: require PR, require status checks `gates / pr` and `gates / governance`, require Code Owner review, dismiss stale approvals,
   block force-push/deletion.
 - `main`: restrict pushes to the release GitHub App, require linear history, block force-push/deletion.
+- tags `v*` and `rc/*`: only the release GitHub App may create/update/delete them.
 Then verify: `tools/setup/verify_protection.sh <you>/project-strike` (read-only; Claude can run this one).
 
 ## 5. Release identity (GitHub App)

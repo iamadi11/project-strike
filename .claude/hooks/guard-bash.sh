@@ -16,7 +16,9 @@ def block(msg):
     print(f"BLOCKED by guard-bash: {msg}", file=sys.stderr)
     sys.exit(2)
 
-cmd = ((json.load(sys.stdin).get("tool_input") or {}).get("command") or "")
+data = json.load(sys.stdin)
+cmd = ((data.get("tool_input") or {}).get("command") or "")
+cwd = data.get("cwd") or root
 flat = " ".join(cmd.split())
 BRANCH = r"(?<![\w/.-])(?:refs/heads/)?(?:main|dev)(?![\w/.-])"
 
@@ -29,11 +31,15 @@ for seg in re.split(r"&&|\|\||;|\n", cmd):
             block("mirror/all/delete pushes are not allowed")
         if re.search(r":" + BRANCH, s) or re.search(r"\bpush\b(?:\s+-\S+)*\s+\S+\s+" + BRANCH, s):
             block("pushing to main/dev is not allowed — open a PR into dev")
+        if re.search(r"\s--tags\b|refs/tags/|\bpush\b(?:\s+-\S+)*\s+\S+\s+tag\b", s):
+            block("pushing tags is CI-only (release.yml creates rc/* and v* tags)")
 if re.search(r"--no-verify\b", flat):
     block("--no-verify is not allowed")
 if re.search(r"\bgh\s+api\b.*(protection|rulesets|/branches/[^ ]+/protection)", flat) or \
    re.search(r"\bgh\s+api\b.*-X\s*(PUT|PATCH|DELETE|POST)\b.*\brepos/[^/ ]+/[^/ ]+(\s|$)", flat):
     block("branch protection / repository settings are owner-only")
+if re.search(r"\bgh\s+release\b", flat):
+    block("GitHub Releases are published only by release.yml")
 if re.search(r"\bgh\s+(repo\s+(edit|delete|rename|archive)|secret|variable\s+(set|delete)|ruleset)\b", flat):
     block("repository settings, secrets and variables are owner-only")
 if re.search(r"tools/setup/protect_branches\.sh", flat):
@@ -50,7 +56,7 @@ def protected(tok):
     t = tok.strip("\"\x27")
     if not t or t.startswith("-"):
         return False
-    full = os.path.realpath(t if os.path.isabs(t) else os.path.join(os.getcwd(), t))
+    full = os.path.realpath(t if os.path.isabs(t) else os.path.join(cwd, t))
     rel = os.path.relpath(full, os.path.realpath(root))
     # rel + "/" catches whole directories (rm -rf .github) against dir/** patterns; "." is the repo root
     return not rel.startswith("..") and (rel == "." or any(p.match(rel) or p.match(rel + "/") for p in pats))
@@ -74,7 +80,9 @@ for seg in re.split(r"&&|\|\||;|\||\n", cmd):
         continue
     prog = os.path.basename(words[0])
     args = words[1:]
-    inplace = prog in ("sed", "perl") and any(a.startswith("-i") or a.startswith("-pi") for a in args)
+    inplace = prog in ("sed", "perl", "gsed") and any(a.startswith(("-i", "-pi", "--in-place")) for a in args)
+    if prog == "git" and args[:1] == ["-C"]:
+        args = args[2:]
     gitw = prog == "git" and args[:1] and args[0] in ("rm", "mv", "checkout", "restore", "apply")
     if prog in WRITERS or inplace or gitw:
         for a in args:

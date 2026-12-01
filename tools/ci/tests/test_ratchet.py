@@ -73,3 +73,26 @@ class RatchetRepoTest(helpers.GitRepoCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NonFiniteTest(unittest.TestCase):
+    def test_nan_and_inf_rejected(self):
+        from check_ratchet import load_json
+        for bad in ('{"metrics": {"a": {"direction": "max", "value": NaN}}}',
+                    '{"metrics": {"a": {"direction": "min", "value": -Infinity}}}'):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                load_json(bad)
+
+    def test_non_finite_in_dict_fails(self):
+        self.assertEqual(len(compare_metrics({"a": m("max", 1)}, {"a": m("max", float("nan"))})), 1)
+        self.assertEqual(len(compare_metrics({"a": m("max", float("nan"))}, {"a": m("max", 5)})), 1)
+
+
+class NanRepoTest(helpers.GitRepoCase):
+    base_files = {"quality/baselines.json": baselines(size=m("max", 400)), "quality/gates.yaml": GATES.format(m="M1")}
+
+    def test_nan_in_file_fails(self):
+        self.write("quality/baselines.json", '{"metrics": {"size": {"direction": "max", "value": NaN}}}')
+        self.commit()
+        res = self.run_script("check_ratchet.py")
+        self.assertEqual(res.returncode, 1, res.stdout)

@@ -12,10 +12,15 @@ NOT_EXECUTED = 78  # exit code meaning "could not run" -> gate status not_execut
 
 
 def git(*args: str, check: bool = True) -> str:
-    res = subprocess.run(["git", *args], capture_output=True, text=True)
+    # core.quotePath=false + -z (where used) so non-ASCII / space-containing paths are never mangled or quoted.
+    res = subprocess.run(["git", "-c", "core.quotePath=false", *args], capture_output=True, text=True)
     if check and res.returncode != 0:
         raise RuntimeError(f"git {' '.join(args)} failed: {res.stderr.strip()}")
     return res.stdout
+
+
+def _z(out: str) -> list[str]:
+    return [p for p in out.split("\0") if p]
 
 
 def ref_exists(ref: str) -> bool:
@@ -35,15 +40,30 @@ def base_ref(cli_base: str | None = None) -> str | None:
     return None
 
 
-def merge_base(base: str) -> str:
-    return git("merge-base", base, "HEAD").strip()
+def head_ref(cli_head: str | None = None) -> str | None:
+    """Commit to judge. None = the working tree (local use). CI's governance job passes the PR head SHA
+    so the base copy of these scripts judges the PR as data, without executing any of its code."""
+    head = cli_head or os.environ.get("STRIKE_HEAD_REF")
+    if head and not ref_exists(head):
+        raise SystemExit(f"head ref {head!r} not found")
+    return head or None
 
 
-def changed_paths(base_sha: str) -> list[str]:
-    """Paths changed between base and the working tree (committed + uncommitted + untracked)."""
-    out = set(git("diff", "--name-only", "--no-renames", base_sha).split())
-    out |= set(git("ls-files", "--others", "--exclude-standard").split())
+def merge_base(base: str, head: str | None = None) -> str:
+    return git("merge-base", base, head or "HEAD").strip()
+
+
+def changed_paths(base_sha: str, head: str | None = None) -> list[str]:
+    """Paths changed between base and head (or the working tree incl. uncommitted + untracked files)."""
+    if head:
+        return sorted(set(_z(git("diff", "-z", "--name-only", "--no-renames", base_sha, head))))
+    out = set(_z(git("diff", "-z", "--name-only", "--no-renames", base_sha)))
+    out |= set(_z(git("ls-files", "-z", "--others", "--exclude-standard")))
     return sorted(out)
+
+
+def deleted_paths(base_sha: str, head: str | None = None) -> list[str]:
+    return _z(git("diff", "-z", "--name-only", "--diff-filter=D", "--no-renames", base_sha, *([head] if head else [])))
 
 
 def read_at(ref: str, path: str) -> str | None:
@@ -51,11 +71,21 @@ def read_at(ref: str, path: str) -> str | None:
     return res.stdout if res.returncode == 0 else None
 
 
+def read_head(path: str, head: str | None) -> str | None:
+    if head:
+        return read_at(head, path)
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return fh.read()
+    except OSError:
+        return None
+
+
 def files_at(ref: str, suffix: str) -> dict[str, str]:
     """All files ending in `suffix` at `ref`, read with one `git cat-file --batch` call."""
     entries = []
-    for line in git("ls-tree", "-r", ref).splitlines():
-        meta, path = line.split("\t", 1)
+    for rec in _z(git("ls-tree", "-r", "-z", ref)):
+        meta, path = rec.split("\t", 1)
         _mode, kind, sha = meta.split()
         if kind == "blob" and path.endswith(suffix):
             entries.append((path, sha))
@@ -74,11 +104,15 @@ def files_at(ref: str, suffix: str) -> dict[str, str]:
 
 def worktree_files(suffix: str) -> dict[str, str]:
     out = {}
-    for path in git("ls-files", "--cached", "--others", "--exclude-standard").splitlines():
+    for path in _z(git("ls-files", "-z", "--cached", "--others", "--exclude-standard")):
         if path.endswith(suffix) and os.path.isfile(path):
             with open(path, encoding="utf-8", errors="replace") as fh:
                 out[path] = fh.read()
     return out
+
+
+def head_files(suffix: str, head: str | None) -> dict[str, str]:
+    return files_at(head, suffix) if head else worktree_files(suffix)
 
 
 def owner_approved() -> bool:

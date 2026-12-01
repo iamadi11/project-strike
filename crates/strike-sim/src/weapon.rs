@@ -63,10 +63,14 @@ impl WeaponSpec {
     }
 
     /// Damage dealt to a target `distance_m` away. Linear falloff between start and end.
-    /// Negative or NaN distances are treated as 0 (point blank).
+    /// Negative distances are treated as 0 (point blank). Non-finite distances (corrupt input on the
+    /// server-authority path) get the *minimum* damage, never the attacker-favourable maximum.
     pub fn damage_at(&self, distance_m: f32) -> f32 {
-        let d = distance_m.max(0.0);
         let min_damage = self.base_damage * self.min_damage_frac;
+        if !distance_m.is_finite() {
+            return min_damage;
+        }
+        let d = distance_m.max(0.0);
         if d <= self.falloff_start_m {
             self.base_damage
         } else if d >= self.falloff_end_m {
@@ -91,7 +95,8 @@ impl FireGate {
         if now < self.next_allowed {
             return false;
         }
-        self.next_allowed = now + spec.ticks_between_shots(tick_hz);
+        // saturating: a wrapped `next_allowed` would let the weapon fire every tick.
+        self.next_allowed = now.saturating_add(spec.ticks_between_shots(tick_hz));
         true
     }
 }
@@ -196,6 +201,18 @@ mod tests {
     }
 
     #[test]
+    fn gate_does_not_wrap_at_tick_max() {
+        let spec = rifle();
+        let mut gate = FireGate::default();
+        assert!(gate.try_fire(Tick::MAX - 1, &spec, TICK_HZ)); // no overflow panic
+        // A wrapped next_allowed (= 1) would let the same tick fire again.
+        assert!(
+            !gate.try_fire(Tick::MAX - 1, &spec, TICK_HZ),
+            "must stay blocked, not wrap"
+        );
+    }
+
+    #[test]
     fn damage_falloff_endpoints() {
         let spec = rifle();
         assert_eq!(spec.damage_at(0.0), 30.0);
@@ -204,7 +221,12 @@ mod tests {
         assert_eq!(spec.damage_at(60.0), 15.0);
         assert_eq!(spec.damage_at(1_000.0), 15.0);
         assert_eq!(spec.damage_at(-5.0), 30.0);
-        assert_eq!(spec.damage_at(f32::NAN), 30.0);
+        assert_eq!(
+            spec.damage_at(f32::NAN),
+            15.0,
+            "corrupt distance gets minimum damage"
+        );
+        assert_eq!(spec.damage_at(f32::INFINITY), 15.0);
     }
 
     fn valid_spec() -> impl Strategy<Value = WeaponSpec> {
@@ -238,6 +260,9 @@ mod tests {
         #[test]
         fn gate_never_exceeds_fire_rate(spec in valid_spec(), gaps in proptest::collection::vec(0u64..5, 1..300)) {
             let interval = spec.ticks_between_shots(TICK_HZ);
+            // Independent of the implementation: the interval may never allow more than the spec's RPM.
+            prop_assert!(interval * u64::from(spec.rounds_per_minute) >= u64::from(TICK_HZ) * 60,
+                "interval {interval} ticks exceeds {} RPM", spec.rounds_per_minute);
             let mut gate = FireGate::default();
             let mut now: Tick = 0;
             let mut last_shot: Option<Tick> = None;

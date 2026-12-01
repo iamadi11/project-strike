@@ -73,3 +73,17 @@ class GuardBashHookTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class GuardBashReviewFixesTest(unittest.TestCase):
+    def bash(self, cmd, cwd=ROOT):
+        return run("guard-bash.sh", {"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": cwd})
+
+    def test_payload_cwd_is_used(self):
+        self.assertEqual(self.bash("echo x > workflows/pr.yml", cwd=os.path.join(ROOT, ".github")), 2)
+
+    def test_more_writers_tags_and_releases(self):
+        for c in ("sed --in-place s/a/b/ Justfile", "git -C . checkout -- AGENTS.md", "git push origin --tags",
+                  "git push origin refs/tags/v1.0.0", "git push origin tag v1.0.0", "gh release create v1.0.0"):
+            with self.subTest(c=c):
+                self.assertEqual(self.bash(c), 2, c)

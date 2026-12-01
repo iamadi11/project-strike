@@ -10,15 +10,29 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import yamlmini  # noqa: E402
-from common import base_ref, finish, merge_base, no_base, read_at  # noqa: E402
+from common import base_ref, finish, head_ref, merge_base, no_base, read_at, read_head  # noqa: E402
 
 BASELINES = "quality/baselines.json"
 GATES = "quality/gates.yaml"
+
+
+def _reject_constant(name):
+    raise ValueError(f"non-finite number {name} is not allowed in baselines")
+
+
+def load_json(text: str) -> dict:
+    """json.loads that rejects NaN/Infinity (they would make every comparison false and freeze the ratchet)."""
+    return json.loads(text, parse_constant=_reject_constant)
+
+
+def _num(v) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
 
 
 def compare_metrics(old: dict, new: dict) -> list[str]:
@@ -32,12 +46,15 @@ def compare_metrics(old: dict, new: dict) -> list[str]:
             out.append(f"metric '{name}' direction changed {o.get('direction')} -> {n.get('direction')}")
             continue
         ov, nv = o.get("value"), n.get("value")
+        if nv is not None and not _num(nv):
+            out.append(f"metric '{name}' value is not a finite number: {nv!r}")
+            continue
         if ov is None:
             continue  # first measurement may set any value
-        if nv is None:
+        if not _num(ov):
+            out.append(f"metric '{name}' base value is not a finite number: {ov!r}")
+        elif nv is None:
             out.append(f"metric '{name}' reset {ov} -> null")
-        elif not isinstance(nv, (int, float)) or isinstance(nv, bool):
-            out.append(f"metric '{name}' value is not a number: {nv!r}")
         elif o["direction"] == "max" and nv > ov:
             out.append(f"metric '{name}' (max) loosened {ov} -> {nv}")
         elif o["direction"] == "min" and nv < ov:
@@ -61,23 +78,31 @@ def compare_milestone(old_gates: dict, new_gates: dict) -> list[str]:
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--base")
+    ap.add_argument("--head", help="judge this commit instead of the working tree")
     args = ap.parse_args(argv)
     what = "baseline ratchet"
     base = base_ref(args.base)
     if not base:
         return no_base(what)
-    mb = merge_base(base)
+    head = head_ref(args.head)
+    mb = merge_base(base, head)
     violations = []
-    with open(BASELINES, encoding="utf-8") as fh:
-        new_b = json.load(fh)
-    old_text = read_at(mb, BASELINES)
-    if old_text is not None:
-        violations += compare_metrics(json.loads(old_text).get("metrics", {}), new_b.get("metrics", {}))
+    new_text = read_head(BASELINES, head)
+    if new_text is None:
+        return finish([f"{BASELINES} missing"], what)
+    try:
+        new_b = load_json(new_text)
+        old_text = read_at(mb, BASELINES)
+        old_b = load_json(old_text) if old_text is not None else None
+    except ValueError as exc:
+        return finish([str(exc)], what)
+    if old_b is not None:
+        violations += compare_metrics(old_b.get("metrics", {}), new_b.get("metrics", {}))
     else:
         print(f"note: {BASELINES} absent at base — nothing to ratchet against")
-    old_g = read_at(mb, GATES)
-    if old_g is not None:
-        violations += compare_milestone(yamlmini.loads(old_g), yamlmini.load_file(GATES))
+    old_g, new_g = read_at(mb, GATES), read_head(GATES, head)
+    if old_g is not None and new_g is not None:
+        violations += compare_milestone(yamlmini.loads(old_g), yamlmini.loads(new_g))
     print(f"base={base} ({mb[:12]})")
     return finish(violations, what)
 

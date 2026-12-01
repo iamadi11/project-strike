@@ -58,7 +58,8 @@ fn setup_test_scene(
         Msaa::Off,
     ));
     commands.spawn((
-        Text::new(format!("Project Strike — {}", Versions::CURRENT)),
+        // ASCII only: Bevy's default font (FiraMono subset) has no em dash.
+        Text::new(format!("Project Strike - {}", Versions::CURRENT)),
         Node {
             position_type: PositionType::Absolute,
             top: px(12),

@@ -159,7 +159,12 @@ run_claude() { # kind skill request crates
   git worktree add -q -b "$branch" "$wt" "$base"
   echo "strike: $kind run '$request' on $branch in $wt (log: $log)"
 
-  local prompt shared_note
+  local prompt shared_note finish_note
+  if [ "$kind" = gov ]; then
+    finish_note="Finish by opening a PR with the filled report block that explains the governance change and its risk. Do NOT enable auto-merge: the owner must review and approve it."
+  else
+    finish_note="Finish by opening a PR with the filled report block and enabling auto-merge (gh pr merge --auto --squash), unless the skill says to stop with needs-owner."
+  fi
   shared_note="free, but keep changes minimal"
   [ "$SHARED_BUSY" = 1 ] && shared_note="BUSY in another open PR — do not touch"
   read -r -d '' prompt <<EOF || true
@@ -172,7 +177,7 @@ Constraints for this run:
 - Budget: at most $MAX_TURNS turns and $((MAX_WALL_S / 60)) minutes. If it won't fit, split the work, push WIP as a draft PR and report.
 - Crates changed by other open PRs (do not touch): ${BUSY_CRATES:-none}.
 - Shared files (workspace Cargo.toml/Cargo.lock, strike-proto, rust-toolchain.toml, apps/mobile platform config, quality/): $shared_note
-- Finish by opening a PR with the filled report block and enabling auto-merge (gh pr merge --auto --squash), unless the skill says to stop with needs-owner.
+- $finish_note
 EOF
   local status=0
   ( cd "$wt" && python3 - "$MAX_WALL_S" "$log" claude -p "$prompt" --model "$MODEL" --effort "$EFFORT" \

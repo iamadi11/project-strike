@@ -18,3 +18,9 @@ rust-toolchain.toml
 # so editing them could weaken a gate without touching gates.yaml.
 Justfile
 .cargo/config.toml
+# Added after bootstrap review: files that can silence lints, formatting or the secret scan.
+clippy.toml
+.clippy.toml
+rustfmt.toml
+.rustfmt.toml
+.gitleaks*

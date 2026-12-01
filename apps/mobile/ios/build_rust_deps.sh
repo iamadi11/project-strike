@@ -35,7 +35,8 @@ if [ "${LLVM_TARGET_TRIPLE_SUFFIX-}" = "-simulator" ]; then
   IS_SIMULATOR=1
 fi
 
-EXECUTABLES=
+# Array, not a string: paths may contain spaces (upstream script word-splits them).
+EXECUTABLES=()
 for arch in $ARCHS; do
   case "$arch" in
     x86_64)
@@ -62,8 +63,8 @@ for arch in $ARCHS; do
   cargo build $RELFLAG --target $TARGET -p strike-mobile --bin strike-mobile
 
   # Collect the executables
-  EXECUTABLES="$EXECUTABLES $DERIVED_FILE_DIR/cargo/$TARGET/$PROFILE/strike-mobile"
+  EXECUTABLES+=("$DERIVED_FILE_DIR/cargo/$TARGET/$PROFILE/strike-mobile")
 done
 
 # Combine executables, and place them at the output path excepted by Xcode
-lipo -create -output "$TARGET_BUILD_DIR/$EXECUTABLE_PATH" $EXECUTABLES
+lipo -create -output "$TARGET_BUILD_DIR/$EXECUTABLE_PATH" "${EXECUTABLES[@]}"

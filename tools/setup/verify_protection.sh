@@ -9,8 +9,10 @@ bad() { echo "  FAIL $*"; fail=1; }
 
 echo "dev:"
 if p=$(gh api "repos/$repo/branches/dev/protection" 2>/dev/null); then
-  jq -e '.required_status_checks.checks[]? | select(.context == "gates / pr")' <<<"$p" >/dev/null \
-    && ok 'required check "gates / pr"' || bad 'required check "gates / pr" missing'
+  for ctx in "gates / pr" "gates / governance"; do
+    jq -e --arg c "$ctx" '.required_status_checks.checks[]? | select(.context == $c)' <<<"$p" >/dev/null \
+      && ok "required check \"$ctx\"" || bad "required check \"$ctx\" missing"
+  done
   [ "$(jq -r '.required_pull_request_reviews.require_code_owner_reviews' <<<"$p")" = true ] \
     && ok "code owner review required" || bad "code owner review not required"
   [ "$(jq -r '.required_pull_request_reviews.dismiss_stale_reviews' <<<"$p")" = true ] \
@@ -27,6 +29,25 @@ rules=$(gh api "repos/$repo/rules/branches/main" 2>/dev/null || echo "[]")
 for r in update deletion non_fast_forward required_linear_history; do
   jq -e --arg r "$r" '.[] | select(.type == $r)' <<<"$rules" >/dev/null && ok "rule $r" || bad "rule $r missing"
 done
+
+gh api "repos/$repo/contents/.github/workflows/release.yml?ref=main" >/dev/null 2>&1 \
+  && ok "main contains release.yml (bootstrap promoted)" || bad "main has no release.yml — release pipeline can't run"
+
+echo "release tags:"
+trules=$(gh api "repos/$repo/rulesets" --jq '[.[] | select(.target == "tag")] | length' 2>/dev/null || echo 0)
+[ "${trules:-0}" -gt 0 ] && ok "tag ruleset present" || bad "no tag ruleset (v*/rc/* tags unprotected)"
+
+echo "release environment:"
+if env_json=$(gh api "repos/$repo/environments/release" 2>/dev/null); then
+  ok "environment 'release' exists"
+  [ "$(jq -r '.deployment_branch_policy.custom_branch_policies // false' <<<"$env_json")" = true ] || \
+    [ "$(jq -r '.deployment_branch_policy.protected_branches // false' <<<"$env_json")" = true ] \
+    && ok "deployment branch policy set" || bad "release environment has no deployment branch policy"
+  pols=$(gh api "repos/$repo/environments/release/deployment-branch-policies" --jq '[.branch_policies[].name] | join(",")' 2>/dev/null || echo "")
+  [ "$pols" = "main" ] && ok "release environment limited to main" || bad "release environment branches: '${pols:-none}' (expected main only)"
+else
+  bad "environment 'release' missing"
+fi
 
 echo "CODEOWNERS:"
 if co=$(gh api "repos/$repo/contents/.github/CODEOWNERS?ref=dev" --jq .content 2>/dev/null | base64 -d); then

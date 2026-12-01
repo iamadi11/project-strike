@@ -1,0 +1,6 @@
+# gitleaks config — PROTECTED (tools/ci/**). Always passed explicitly so a repo-root .gitleaks.toml can't
+# allowlist secrets. Default rules, no allowlist.
+title = "project-strike"
+
+[extend]
+useDefault = true

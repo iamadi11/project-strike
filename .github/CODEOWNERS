@@ -16,3 +16,8 @@
 /.config/nextest.toml           @OWNER
 /Justfile                       @OWNER
 /.cargo/config.toml             @OWNER
+/clippy.toml                    @OWNER
+/.clippy.toml                   @OWNER
+/rustfmt.toml                   @OWNER
+/.rustfmt.toml                  @OWNER
+/.gitleaks*                     @OWNER

@@ -67,3 +67,33 @@ class ProtectedPathsTest(helpers.GitRepoCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class QuotedPathsTest(helpers.GitRepoCase):
+    """Reviewer finding: git quotes non-ASCII paths unless core.quotePath=false; spaces broke .split()."""
+    base_files = {"quality/protected-paths.txt": PROTECTED, "README.md": "x\n"}
+
+    def test_non_ascii_protected_path_is_caught(self):
+        self.write(".github/workflows/ü.yml", "on: push\n")
+        self.commit()
+        res = self.run_script("check_protected_paths.py")
+        self.assertEqual(res.returncode, 1, res.stdout)
+        self.assertIn("ü.yml", res.stdout)
+
+    def test_space_in_protected_path_is_caught(self):
+        self.write("tools/ci/my check.py", "")
+        self.commit()
+        self.assertEqual(self.run_script("check_protected_paths.py").returncode, 1)
+
+
+class HeadModeTest(helpers.GitRepoCase):
+    """--head judges a commit as data (CI governance job), ignoring the working tree."""
+    base_files = {"quality/protected-paths.txt": PROTECTED, "AGENTS.md": "rules\n"}
+
+    def test_head_commit_is_judged_not_worktree(self):
+        self.write("AGENTS.md", "changed\n")
+        self.commit()
+        head = self.git("rev-parse", "HEAD").strip()
+        self.git("switch", "-q", "dev")  # worktree now clean = base
+        self.assertEqual(self.run_script("check_protected_paths.py").returncode, 0)
+        self.assertEqual(self.run_script("check_protected_paths.py", "--head", head).returncode, 1)

@@ -89,3 +89,45 @@ class IntegrityRepoTest(helpers.GitRepoCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StrongerChecksTest(unittest.TestCase):
+    """Reviewer findings: cfg_attr ignore, more disabling cfgs, rename/swap of tests, suppressions."""
+
+    def test_more_disabling_tricks(self):
+        base = scan({"lib.rs": LIB})
+        for trick in ['#[cfg_attr(all(), ignore)]\n#[test]\nfn x() {}', '#[cfg(not(test))]\nmod t {}',
+                      '#[cfg(miri)]\nmod t {}', '#[cfg(feature = "never")]\nmod t {}',
+                      '#[allow(clippy::all)]\nfn y() {}', '#![allow(warnings)]', '#[expect(dead_code)]\nfn z() {}']:
+            with self.subTest(trick=trick):
+                self.assertTrue(compare(base, scan({"lib.rs": LIB + trick})), trick)
+
+    def test_swapping_a_real_test_for_a_trivial_one_fails(self):
+        swapped = LIB.replace("fn adds()", "fn trivially_true()")
+        problems = compare(scan({"lib.rs": LIB}), scan({"lib.rs": swapped}))
+        self.assertTrue(any("adds" in p for p in problems), problems)
+
+    def test_moving_a_test_between_files_passes(self):
+        moved_out = LIB.replace("    #[test]\n    fn adds() { assert_eq!(add(1, 2), 3); }\n", "")
+        new = {"lib.rs": moved_out, "other.rs": "#[test]\nfn adds() {}\n"}
+        self.assertEqual(compare(scan({"lib.rs": LIB}), scan(new)), [])
+
+
+class LintTableRepoTest(helpers.GitRepoCase):
+    base_files = {"Cargo.toml": "[workspace]\n\n[workspace.lints.rust]\nunsafe_code = \"forbid\"\n",
+                  "a/Cargo.toml": "[package]\nname = \"a\"\n\n[lints]\nworkspace = true\n"}
+
+    def test_weakening_workspace_lints_fails(self):
+        self.write("Cargo.toml", "[workspace]\n\n[workspace.lints.rust]\nunsafe_code = \"allow\"\n")
+        self.commit()
+        res = self.run_script("check_test_integrity.py")
+        self.assertEqual(res.returncode, 1, res.stdout)
+        self.assertIn("lint table changed in Cargo.toml", res.stdout)
+
+    def test_new_crate_must_inherit_workspace_lints(self):
+        self.write("b/Cargo.toml", "[package]\nname = \"b\"\n\n[lints]\nworkspace = true\n")
+        self.commit()
+        self.assertEqual(self.run_script("check_test_integrity.py").returncode, 0)
+        self.write("c/Cargo.toml", "[package]\nname = \"c\"\n\n[lints.clippy]\nall = \"allow\"\n")
+        self.commit()
+        self.assertEqual(self.run_script("check_test_integrity.py").returncode, 1)

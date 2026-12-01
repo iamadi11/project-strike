@@ -27,10 +27,12 @@ lint: fmt-check clippy
 # Unit + property tests: library/bin unit tests of every crate except the app shells.
 test-unit:
     cargo nextest run --workspace {{apps}} --lib --bins --profile ci
+    cargo nextest list --workspace {{apps}} --lib --bins --message-format json | python3 tools/ci/check_test_count.py --metric unit_test_count
 
 # Headless Bevy integration tests (tests/ directories). Fails if none exist — G2.integration activates at M2.
 test-integration:
     cargo nextest run --workspace {{apps}} --tests --profile ci --no-tests=fail -E 'kind(test)'
+    cargo nextest list --workspace {{apps}} --tests -E 'kind(test)' --message-format json | python3 tools/ci/check_test_count.py --metric integration_test_count
 
 # Governance tooling tests (Python stdlib).
 test-ci:
