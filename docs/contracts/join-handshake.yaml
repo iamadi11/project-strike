@@ -1,0 +1,153 @@
+# Feature contract — join handshake decision rules (groundwork for BACKLOG M1-3 / M4-3).
+feature: join-handshake
+title: Transport-independent join handshake rules (Hello -> Accept | Reject)
+milestone: M1
+status: in_progress                 # done once reviewed and merged
+owner_request: >-
+  Transport-independent join handshake rules in strike-proto: Hello / Accept / Reject types, a host-side
+  RoomState, a deterministic decide() with documented precedence, user-facing reject messages with a next
+  step, and input validation at the trust boundary. No networking, no serialization format yet.
+
+requirements:
+  # Terms: "room" = RoomState (host side, trusted). "hello" = Hello (client side, untrusted).
+  # MAX_PLAYERS = 8 (PRODUCT.md), MAX_CONTENT_ENTRIES = 64, MAX_CONTENT_ID_BYTES = 64, MAX_NAME_CHARS = 16.
+  behaviour:
+    - id: AC-1
+      given: a room with a free slot and a hello whose protocol, app major.minor, gameplay data version and
+        content hashes equal the room's requirements and whose name is valid (password correct if one is set)
+      when: decide(room, hello, password)
+      then: Accept { match_id = room.match_id, server_tick = room.tick, assigned_player_id = lowest player id
+        in 0..effective_capacity not already in room.players }
+    - id: AC-2
+      given: hello.protocol_version != room.protocol_version (any value, higher or lower)
+      when: decide
+      then: Reject ProtocolMismatch { host, client } — exact match required (ARCHITECTURE.md §8), checked first
+    - id: AC-3
+      given: app versions differ in major or minor
+      when: decide
+      then: Reject AppVersionMismatch { host, client }. A patch-only difference is accepted (see decisions).
+    - id: AC-4
+      given: hello.gameplay_data_version != room.gameplay_data_version
+      when: decide
+      then: Reject DataVersionMismatch
+    - id: AC-5
+      given: a gameplay-critical content id required by the room
+      when: decide
+      then: >-
+        absent from the hello -> MissingContent { ids }; present with a different 32-byte hash ->
+        ContentMismatch { ids }. ids are the room's ids, sorted, complete. If anything is missing,
+        MissingContent wins over ContentMismatch. Extra (non-required) client content is ignored.
+        (AGENTS.md invariant 5)
+    - id: AC-6
+      given: no free player id below effective_capacity = min(room.capacity, 8)
+      when: decide
+      then: Reject RoomFull
+    - id: AC-7
+      given: room.password = Some(p)
+      when: decide with password None or Some(q != p)
+      then: Reject WrongPassword. A room without a password ignores any supplied password.
+    - id: AC-8
+      given: hello.player_name is empty, longer than 16 chars, has leading/trailing space, or contains a char
+        that is not alphanumeric / space / '-' / '_' / '.' (so control and invisible format chars are rejected)
+      when: decide
+      then: Reject InvalidName
+    - id: AC-9
+      given: an oversized hello — more than 64 content entries, or a content id longer than 64 bytes
+      when: decide
+      then: Reject MalformedHello, before any per-entry content comparison
+    - id: AC-10
+      given: several checks fail at once
+      when: decide
+      then: >-
+        the first failing check in this order is returned: protocol, malformed (size bounds), app version,
+        data version, content (missing, then mismatch), capacity, password, name
+    - id: AC-11
+      given: any room, any hello, any password (arbitrary strings, sizes, values)
+      when: decide and RejectReason::user_message
+      then: no panic; same inputs always give the same output
+    - id: AC-12
+      given: any RejectReason
+      when: user_message()
+      then: >-
+        non-empty text that names the problem and a next step (e.g. "Host is on 1.2.0, you're on 1.1.0 —
+        update both to the latest version."); version mismatches include both the host's and the client's
+        version; no third-party names or trademarks
+  platforms: [android, ios, pc-host, headless-server]
+  offline_behaviour: Pure function, no IO; works identically with no internet (LAN-only play).
+  multiplayer_behaviour: >-
+    Host-authoritative: only the host runs decide(); the client never decides its own admission
+    (invariant 2). Wire note for the encoding task: the Hello's protocol_version and the
+    Reject(ProtocolMismatch) reply must use a layout that does not change between protocol versions,
+    otherwise a mismatched client cannot read why it was rejected.
+  non_goals:
+    - wire encoding (bitcode/serde choice comes later)
+    - transport, discovery, timeouts, retries, join-attempt rate limiting (strike-net)
+    - room password storage/hashing
+    - banning (online only)
+    - reconnect tokens / reconnect window
+    - snapshot payload in Accept
+    - human-readable content names/sizes in MissingContent (needs strike-content manifests)
+
+architecture:
+  owning_module: crates/strike-proto (handshake)
+  touches_modules: []
+  shared_files: [crates/strike-proto/src/lib.rs, crates/strike-proto/Cargo.toml, Cargo.lock]
+  new_dependencies: []          # proptest is an existing workspace dev-dependency, now also used by strike-proto
+  interfaces_changed: [strike_proto::handshake (new)]
+  protocol_version_bump: false  # no wire format exists yet
+  save_schema_bump: false
+
+quality:
+  tests:
+    unit:
+      - strike_proto::handshake::tests::ac1_matching_hello_is_accepted_with_lowest_free_slot — AC-1
+      - strike_proto::handshake::tests::ac2_protocol_must_match_exactly — AC-2
+      - strike_proto::handshake::tests::ac3_app_major_minor_must_match_patch_may_differ — AC-3
+      - strike_proto::handshake::tests::ac4_data_version_must_match — AC-4
+      - strike_proto::handshake::tests::ac5_missing_and_mismatched_content_are_distinct — AC-5
+      - strike_proto::handshake::tests::ac6_full_room_rejects_and_capacity_is_clamped_to_8 — AC-6
+      - strike_proto::handshake::tests::ac7_password — AC-7
+      - strike_proto::handshake::tests::ac8_invalid_names_are_rejected — AC-8
+      - strike_proto::handshake::tests::ac9_oversized_hello_is_malformed — AC-9
+      - strike_proto::handshake::tests::ac10_precedence_order — AC-10
+      - strike_proto::handshake::tests::ac12_messages_name_versions_and_next_step — AC-12
+      - "proptests: decide_never_panics_and_is_deterministic (AC-11), matching_hello_accepted_while_capacity (AC-1),
+        single_flip_gives_specific_reason (AC-2..AC-5), precedence_holds_for_any_mismatch_set (AC-10),
+        version_messages_contain_both_versions (AC-12)"
+    integration: []
+    lab_scenarios: []
+  performance_budget:
+    - metric: n/a
+      expectation: O(required content + MAX_CONTENT_ENTRIES) per join; runs once per join attempt
+  gameplay_parity_impact: none
+  security:
+    - Hello is untrusted: size bounds on content entries/ids and name, allowlist charset for names
+    - decide() never panics on any input (proptest); no unbounded work beyond the size bounds
+    - reasons echo only host-owned content ids, never client-supplied strings
+    - wrong-password is not evaluated when the room is full (no oracle on a full room)
+
+compatibility:
+  protocol_version: unchanged
+  content_version: unchanged
+  minimum_device_tier: Low
+
+observability:
+  logs: []                      # strike-net logs the RejectReason variant (no player name: privacy)
+  metrics: []
+  failure_signals: [rising MalformedHello or ProtocolMismatch counts after a release]
+
+release:
+  feature_flag: none
+  rollout_notes: Pure rules, not wired into any app yet.
+
+decisions:
+  precedence: >-
+    Ordered from "cannot talk at all" to "fix it in the join dialog": protocol (nothing else in the hello can
+    be trusted to mean the same thing), size bounds (stop work on oversized input early), app version and data
+    version (needs a store update), content (needs a download), capacity (try later / another room),
+    password and name (typo-level fixes). Reporting the costliest fix first means the user never fixes a
+    cheap problem only to hit an expensive one next.
+  app_version_rule: >-
+    major.minor must match, patch may differ. ARCHITECTURE.md §8 leaves the app rule open ("—"); NETWORKING.md
+    §3's example message compares major.minor ("Host is on 1.2, you're on 1.1"). Patch releases are fixes; any
+    patch that changes the wire or gameplay data is still caught by the exact protocol and data version checks.
