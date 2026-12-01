@@ -1,0 +1,152 @@
+# Feature contract — engine-free movement rules, server move validation and hitscan (BACKLOG M1-2 groundwork).
+feature: movement-and-hitscan
+title: Kinematic movement rules, server move validation and hitscan ray tests in strike-sim
+milestone: M1
+status: in_progress
+owner_request: >-
+  BACKLOG M1-2 groundwork: engine-free server rules in crates/strike-sim — data-driven MovementSpec with validate(),
+  MoveInput/MoveState and a deterministic fixed-step step() on flat ground, a server-side validate_move() speed /
+  teleport check (anything step produces passes, teleports fail), and hitscan ray vs sphere/capsule hitboxes
+  returning the nearest hit (distance, zone, owner), ignoring the shooter's own hitboxes, with a max range.
+
+requirements:
+  behaviour:
+    - id: AC-1
+      given: a MovementSpec loaded from data
+      when: validate() is called
+      then: >-
+        it is rejected if any speed, acceleration, deceleration, gravity or jump speed is non-finite or <= 0,
+        or if crouch_speed <= walk_speed <= sprint_speed does not hold; a sane spec is accepted
+    - id: AC-2
+      given: a grounded player
+      when: step() runs with a wish direction and stance flags
+      then: >-
+        horizontal velocity moves toward wish * stance speed by at most ground_accel * dt per tick and never
+        exceeds the stance cap (crouch beats sprint beats walk); wish vectors longer than 1 are scaled to 1
+        (diagonal input is not faster); airborne horizontal speed never exceeds sprint_speed
+    - id: AC-3
+      given: a grounded moving player
+      when: input is released (zero wish)
+      then: horizontal speed decays toward 0 by ground_decel * dt per tick and reaches exactly 0
+    - id: AC-4
+      given: a grounded player
+      when: jump is pressed
+      then: >-
+        vertical speed becomes jump_speed and the player follows the ballistic arc y = v t - g t^2 / 2 until
+        landing on y = 0 (grounded again, vertical speed 0); jump while airborne does nothing; horizontal
+        velocity is kept in the air (no air friction, no air control)
+    - id: AC-5
+      given: any state, input and dt
+      when: step() runs
+      then: >-
+        the result is a pure function of its arguments (bit-identical on repeat); non-finite wish components
+        count as no input; a non-finite or non-positive dt returns the state unchanged; nothing panics
+    - id: AC-6
+      given: a previous authoritative MoveState and a claimed next MoveState
+      when: validate_move(prev, next, dt, spec, tolerance) runs on the server
+      then: >-
+        every output of step() is accepted; it rejects horizontal displacement or speed above sprint_speed,
+        rising faster than jump_speed, dropping faster than free fall from the previous vertical speed,
+        ending below the floor, claiming grounded while in the air, non-finite values and bad dt/tolerance
+    - id: AC-7
+      given: a ray (origin, direction, max range) and a set of sphere/capsule hitboxes with owner and zone
+      when: raycast() runs
+      then: >-
+        it returns the nearest hit within max range as (distance along the ray from the origin, zone, owner),
+        distance 0 if the origin is inside a hitbox, and None if the ray misses every hitbox or the nearest
+        hit is beyond max range
+    - id: AC-8
+      given: the shooter's own hitboxes in the set
+      when: raycast() runs for that shooter
+      then: they are ignored, even when the origin is inside them
+    - id: AC-9
+      given: a non-finite or zero-length ray, non-finite range, or corrupt hitbox (non-finite / radius <= 0)
+      when: raycast() runs
+      then: a corrupt ray misses, corrupt hitboxes are skipped, any reported distance is finite and nothing panics
+    - id: AC-10
+      given: a hit from raycast()
+      when: its distance is passed to WeaponSpec::damage_at
+      then: damage follows the existing falloff unchanged (no balance change)
+  platforms: [android, ios, pc-host, headless-server]
+  offline_behaviour: Pure rules; identical offline, LAN and server-hosted (AGENTS.md §6.1).
+  multiplayer_behaviour: >-
+    Server-authoritative (AGENTS.md §6.2): the host runs step() on received inputs and uses validate_move() to
+    reject impossible client-claimed states; hits are decided by raycast() on the host. Clients may run the same
+    code for prediction only.
+  non_goals:
+    - Collision with world geometry (walls, slopes, stairs) — the engine's job in strike-game / avian
+    - Lag compensation (rewinding hitboxes to the shooter's view tick) — strike-net / strike-game
+    - Animation-driven hitbox poses — strike-client / strike-game supply hitbox positions
+    - Crouch / slide polish (stance transition smoothing, slide momentum, air control)
+    - Damage balance changes — weapon.rs damage_at is unchanged
+
+architecture:
+  owning_module: crates/strike-sim (movement, hitscan)
+  touches_modules: [crates/strike-sim (lib.rs — Vec3, module declarations)]
+  shared_files: []
+  new_dependencies: []
+  interfaces_changed:
+    - "strike_sim::Vec3 (new)"
+    - "strike_sim::movement::{MovementSpec, MovementSpecError, MoveInput, MoveState, MoveRejection, step, validate_move} (new)"
+    - "strike_sim::hitscan::{Zone, Hitbox, Hit, PlayerId, raycast} (new)"
+  protocol_version_bump: false
+  save_schema_bump: false
+
+quality:
+  tests:
+    unit:
+      - strike_sim::movement::tests::sane_spec_is_valid — AC-1
+      - strike_sim::movement::tests::invalid_specs_are_rejected — AC-1
+      - strike_sim::movement::tests::walk_accelerates_at_ground_accel_then_caps — AC-2
+      - strike_sim::movement::tests::stance_caps_and_crouch_beats_sprint — AC-2
+      - strike_sim::movement::tests::diagonal_and_oversized_wish_is_not_faster — AC-2
+      - strike_sim::movement::tests::released_input_decelerates_to_rest — AC-3
+      - strike_sim::movement::tests::jump_follows_ballistic_arc_and_lands — AC-4
+      - strike_sim::movement::tests::no_double_jump_and_air_keeps_horizontal_velocity — AC-4
+      - strike_sim::movement::tests::corrupt_input_is_neutralised — AC-5
+      - strike_sim::movement::tests::validate_accepts_legal_and_rejects_cheats — AC-6
+      - strike_sim::movement::tests::max_speed_never_exceeded_per_stance (proptest) — AC-2
+      - strike_sim::movement::tests::step_is_deterministic (proptest) — AC-5
+      - strike_sim::movement::tests::non_finite_input_never_panics (proptest) — AC-5
+      - strike_sim::movement::tests::step_output_passes_validation (proptest) — AC-6
+      - strike_sim::movement::tests::teleport_is_rejected (proptest) — AC-6
+      - strike_sim::hitscan::tests::sphere_hit_distance_is_entry_point — AC-7
+      - strike_sim::hitscan::tests::long_range_center_shot_hits — AC-7
+      - strike_sim::hitscan::tests::capsule_body_and_caps — AC-7
+      - strike_sim::hitscan::tests::misses_return_none — AC-7
+      - strike_sim::hitscan::tests::nearest_hit_wins_and_zone_is_reported — AC-7
+      - strike_sim::hitscan::tests::max_range_is_inclusive_limit — AC-7
+      - strike_sim::hitscan::tests::origin_inside_enemy_hits_at_zero — AC-7
+      - strike_sim::hitscan::tests::own_hitboxes_are_ignored — AC-8
+      - strike_sim::hitscan::tests::corrupt_ray_or_hitbox_is_safe — AC-9
+      - strike_sim::hitscan::tests::hit_distance_feeds_damage_falloff — AC-10
+      - strike_sim::hitscan::tests::ray_pointing_away_misses (proptest) — AC-7
+      - strike_sim::hitscan::tests::nearest_hit_ordering (proptest) — AC-7
+      - strike_sim::hitscan::tests::own_hitboxes_never_hit (proptest) — AC-8
+      - strike_sim::hitscan::tests::arbitrary_floats_never_panic (proptest) — AC-9
+    integration: []
+    lab_scenarios: []
+  performance_budget:
+    - metric: server_tick_ms_p95_8_players
+      expectation: no regression (raycast is O(hitboxes), step is O(1); not wired into the tick yet)
+  gameplay_parity_impact: none
+  security:
+    - validate_move fails closed on NaN/inf (comparisons written as !(x <= limit)) and checks claimed velocity and
+      grounded flag, so a client cannot chain a forged velocity or grounded state into the next tick
+    - raycast treats corrupt rays as misses (never attacker-favourable) and skips corrupt hitboxes
+
+compatibility:
+  protocol_version: unchanged
+  content_version: unchanged
+  minimum_device_tier: Low
+
+observability:
+  logs: []
+  metrics: []
+  failure_signals:
+    - rate of validate_move rejections per player (to be emitted by strike-game when wired; a spike after a
+      rules change means legitimate moves are being rejected)
+
+release:
+  feature_flag: none
+  rollout_notes: Not wired into any app yet; pure library code.
