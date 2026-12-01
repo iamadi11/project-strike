@@ -70,7 +70,7 @@ class RunTest(unittest.TestCase):
         out = os.path.join(tmp, "out.json")
         proc = subprocess.run([sys.executable, os.path.join(helpers.CI_DIR, "run_gates.py"), "--tier", tier,
                                "--gates", path, "--reports", os.path.join(tmp, "reports"), "--json", out],
-                              cwd=tmp, capture_output=True, text=True, env={**os.environ, "GITHUB_SHA": "abc123def4567"})
+                              cwd=tmp, capture_output=True, text=True, env={**os.environ, "GITHUB_SHA": "abc123def4567", "STRIKE_SHA": "abc123def4567"})
         with open(out) as fh:
             return proc, json.load(fh), tmp
 
@@ -123,7 +123,7 @@ gates:
             fh.write(SubsetAndMergeTest.GATES2)
         return subprocess.run([sys.executable, os.path.join(helpers.CI_DIR, "run_gates.py"), "--tier", "nightly",
                                "--gates", path, "--reports", os.path.join(tmp, "r"), *args],
-                              cwd=tmp, capture_output=True, text=True, env={**os.environ, "GITHUB_SHA": "f" * 40})
+                              cwd=tmp, capture_output=True, text=True, env={**os.environ, "GITHUB_SHA": "f" * 40, "STRIKE_SHA": "f" * 40})
 
     def test_missing_part_is_not_executed_and_full_merge_passes(self):
         tmp = tempfile.mkdtemp()
