@@ -42,8 +42,13 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-          key: nightly-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
-          restore-keys: nightly-${{ runner.os }}-
+          # Unique per run: cache entries are immutable, so a fixed key would keep the first (pre-M1) cache forever.
+          # Each nightly saves a fresh, complete cache on dev, which every PR's first run restores from
+          # (pr.yml falls back to nightly-*). GitHub evicts old entries past the 10 GB repo quota.
+          key: nightly-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-${{ github.run_id }}
+          restore-keys: |
+            nightly-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-
+            nightly-${{ runner.os }}-
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: just@1.59.0,cargo-nextest@0.9.151,cargo-deny@0.20.2
