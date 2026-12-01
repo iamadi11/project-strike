@@ -31,7 +31,7 @@ gh repo edit --default-branch dev --enable-auto-merge --delete-branch-on-merge
 
 ## 4. Branch protection (you run this — Claude generated it)
 ```bash
-tools/setup/protect_branches.sh <you>/project-strike <release-app-slug>
+tools/setup/protect_branches.sh <you>/project-strike <release-app-id>
 ```
 It configures:
 - `dev`: require PR, require status checks `gates / pr` and `gates / governance`, require Code Owner review, dismiss stale approvals,
@@ -44,7 +44,7 @@ Then verify: `tools/setup/verify_protection.sh <you>/project-strike` (read-only;
 Create a GitHub App (Settings → Developer settings → GitHub Apps) with *Contents: read & write* and
 *Pull requests: read*, install it on the repo, and add `RELEASE_APP_CLIENT_ID` (the app's **Client ID**) +
 `RELEASE_APP_PRIVATE_KEY` as secrets in a GitHub Environment named `release` that is restricted to the `main`
-branch. Pass the app's slug as the second argument of `protect_branches.sh` so only it may update `main`.
+branch. Pass the app's numeric **App ID** (App settings → About) as the second argument of `protect_branches.sh` so only it may update `main`.
 
 ## 6. (Optional) Self-hosted runner on your Mac
 Needed for iOS builds from M1 and useful for heavy jobs on a private repo:
