@@ -1,0 +1,154 @@
+# Quality gate definitions — PROTECTED (owner approval required to change).
+#
+# Tiers:   pr       -> every pull request into dev (target: < 20 min)
+#          nightly  -> full suite on dev HEAD (target: < 3 h)
+#          release  -> complete verification of a frozen RC commit
+#
+# A gate runs when: milestone_index(current_milestone) >= milestone_index(active_from) AND tier in tiers.
+# Active gate with no result => FAIL (not executed != passed).
+# `command` is run from the repo root. Exit code 0 = pass, anything else = fail.
+# Exit code 78 = "not executed" (e.g. missing tooling) and is ALSO treated as a failure.
+
+schema_version: 1
+current_milestone: M0
+milestones: [M0, M1, M2, M3, M4, M5, M6, M7, M8, M9, M10]
+
+gates:
+  # ---------- G0: governance (always on) ----------
+  - id: G0.protected-paths
+    name: Protected files changed only with owner approval
+    active_from: M0
+    tiers: [pr]
+    command: python3 tools/ci/check_protected_paths.py
+  - id: G0.baseline-ratchet
+    name: Quality baselines and milestone only get stricter
+    active_from: M0
+    tiers: [pr, release]
+    command: python3 tools/ci/check_ratchet.py
+  - id: G0.test-integrity
+    name: No test deletions, skips or ignores without owner approval
+    active_from: M0
+    tiers: [pr]
+    command: python3 tools/ci/check_test_integrity.py
+  - id: G0.pr-report
+    name: PR report block present and filled
+    active_from: M0
+    tiers: [pr]
+    command: python3 tools/ci/check_pr_report.py
+
+  # ---------- G1: code quality ----------
+  - id: G1.secret-scan
+    name: No secrets committed
+    active_from: M0
+    tiers: [pr, nightly, release]
+    command: tools/ci/secret_scan.sh
+  - id: G1.format
+    name: rustfmt --check
+    active_from: M1
+    tiers: [pr]
+    command: just fmt-check
+  - id: G1.analyzers
+    name: cargo clippy --all-targets -D warnings
+    active_from: M1
+    tiers: [pr, nightly, release]
+    command: just clippy
+  - id: G1.boundaries
+    name: Crate dependency boundary rules (cargo metadata)
+    active_from: M1
+    tiers: [pr, nightly, release]
+    command: python3 tools/ci/check_boundaries.py
+
+  # ---------- G2: automated tests ----------
+  - id: G2.unit
+    name: Unit + property tests (cargo nextest, workspace minus apps)
+    active_from: M1
+    tiers: [pr, nightly, release]
+    command: just test-unit
+  - id: G2.integration
+    name: Headless Bevy integration tests (MinimalPlugins apps)
+    active_from: M2
+    tiers: [pr, nightly, release]
+    command: just test-integration
+
+  # ---------- G3: scenario / end-to-end ----------
+  - id: G3.bot-scenarios
+    name: StrikeTestLab gameplay scenarios (bots, modes, lifecycle)
+    active_from: M3
+    tiers: [nightly, release]
+    command: just lab gameplay
+  - id: G3.ui-flows
+    name: Critical UI flows (launch -> match -> results -> rematch)
+    active_from: M3
+    tiers: [nightly, release]
+    command: just lab ui-flows
+  - id: G3.netsim
+    name: 8 simulated clients under latency/loss/jitter/disconnect
+    active_from: M4
+    tiers: [nightly, release]
+    command: just lab netsim
+
+  # ---------- G4: performance ----------
+  - id: G4.headless-bench
+    name: Server tick time and allocation regression vs baselines
+    active_from: M2
+    tiers: [nightly, release]
+    command: just lab bench
+  - id: G4.size-budget
+    name: Core install size within budget
+    active_from: M2
+    tiers: [nightly, release]
+    command: python3 tools/ci/check_size_budget.py
+  - id: G4.device-perf
+    name: Device-farm FPS/frame-time/memory on device tiers
+    active_from: M5
+    tiers: [release]
+    command: tools/ci/device_farm.sh perf
+  - id: G4.soak
+    name: 60-minute soak, thermal and battery on device farm
+    active_from: M6
+    tiers: [release]
+    command: tools/ci/device_farm.sh soak
+
+  # ---------- G5: security & reliability ----------
+  - id: G5.dependencies
+    name: "cargo-deny — advisories, licenses (free/OSI only), bans, sources"
+    active_from: M1
+    tiers: [nightly, release]
+    command: just deny
+  - id: G5.protocol-fuzz
+    name: Malformed/oversized/replayed packets rejected without crash
+    active_from: M4
+    tiers: [nightly, release]
+    command: just lab fuzz
+
+  # ---------- G6: release validation ----------
+  - id: G6.build-android
+    name: Android build (AAB via Gradle + cargo-ndk)
+    active_from: M0
+    tiers: [nightly, release]
+    command: just build-android
+  - id: G6.build-server
+    name: Headless server build
+    active_from: M0
+    tiers: [nightly, release]
+    command: just build-server
+  - id: G6.build-ios
+    name: iOS build (Xcode archive on self-hosted Mac runner)
+    active_from: M1
+    tiers: [nightly, release]
+    command: just build-ios
+  - id: G6.content-compat
+    name: Content manifests valid, hashes match, gameplay content compatible
+    active_from: M5
+    tiers: [release]
+    command: just lab content
+  - id: G6.upgrade
+    name: Install over previous release, save migration, no data loss
+    active_from: M6
+    tiers: [release]
+    command: tools/ci/device_farm.sh upgrade
+  - id: G6.release-integrity
+    name: Version, SHA, artifact hashes, rollout plan, kill-switch config present
+    active_from: M7
+    tiers: [release]
+    command: python3 tools/ci/check_release_integrity.py

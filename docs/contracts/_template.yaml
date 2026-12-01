@@ -1,0 +1,52 @@
+# Feature contract — copy to docs/contracts/<feature-id>.yaml and fill in BEFORE implementing.
+# Claude writes it; the reviewer checks the implementation against it; tests cite its acceptance IDs.
+feature: <feature-id>                # kebab-case, e.g. gyro-aim-pipeline
+title: <short title>
+milestone: M2
+status: draft                        # draft | in_progress | done | blocked
+owner_request: "<the original request text>"
+
+requirements:
+  behaviour:
+    - id: AC-1
+      given: <precondition>
+      when: <action>
+      then: <observable outcome>
+  platforms: [android, ios, pc-host, headless-server]
+  offline_behaviour: <what happens with no internet>        # required
+  multiplayer_behaviour: <authority/replication notes or n/a>
+  non_goals: []
+
+architecture:
+  owning_module: crates/strike-sim (weapons)                         # exclusive module set for parallel runs
+  touches_modules: []
+  shared_files: []                                          # strike-proto, workspace Cargo.toml... (serialized)
+  new_dependencies: []                                      # each must be added to docs/DEPENDENCIES.md
+  interfaces_changed: []
+  protocol_version_bump: false
+  save_schema_bump: false
+
+quality:
+  tests:
+    unit: [<crate::module::test_name — covers AC-1>]
+    integration: []
+    lab_scenarios: []
+  performance_budget:                                       # reference baselines.json keys or new metrics
+    - metric: server_tick_ms_p95_8_players
+      expectation: no regression
+  gameplay_parity_impact: none                              # none | verified-by:<test>
+  security: []                                              # input validation, abuse cases
+
+compatibility:
+  protocol_version: unchanged
+  content_version: unchanged
+  minimum_device_tier: Low
+
+observability:
+  logs: []
+  metrics: []                                               # analytics events (no personal data)
+  failure_signals: []                                       # what tells us it's broken in production
+
+release:
+  feature_flag: <flag-name or none>                         # kill switch for risky features
+  rollout_notes: <anything staged rollout should watch>

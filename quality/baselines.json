@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "_comment": "Ratcheted thresholds. CI (G0.baseline-ratchet) allows changes only in the 'stricter' direction unless the owner approves the PR. 'max' metrics may only decrease; 'min' metrics may only increase. null = not yet measured (set from first real measurement, after which the ratchet applies).",
+  "metrics": {
+    "core_install_size_mb":          { "direction": "max", "value": 400,  "unit": "MB",  "source": "PRODUCT.md §8" },
+    "server_tick_ms_p95_8_players":  { "direction": "max", "value": 10.0, "unit": "ms",  "source": "30 Hz tick = 33.3 ms budget; host also renders" },
+    "server_alloc_bytes_per_tick":   { "direction": "max", "value": null, "unit": "B",   "source": "set at M2" },
+    "mainstream_fps_p50":            { "direction": "min", "value": 60,   "unit": "fps", "source": "mainstream tier target" },
+    "mainstream_fps_p1_low":         { "direction": "min", "value": 45,   "unit": "fps", "source": "frame pacing" },
+    "min_tier_fps_p50":              { "direction": "min", "value": 30,   "unit": "fps", "source": "minimum tier floor" },
+    "mainstream_peak_memory_mb":     { "direction": "max", "value": null, "unit": "MB",  "source": "set at M2 per tier" },
+    "cold_start_to_home_s":          { "direction": "max", "value": 8.0,  "unit": "s",   "source": "mainstream device" },
+    "home_to_match_s":               { "direction": "max", "value": 22.0, "unit": "s",   "source": "with cold start <= 30 s total" },
+    "lan_discovery_s_p95":           { "direction": "max", "value": 3.0,  "unit": "s",   "source": "supported networks" },
+    "unit_test_count":               { "direction": "min", "value": 0,    "unit": "tests", "source": "auto-raised as tests are added" },
+    "integration_test_count":        { "direction": "min", "value": 0,    "unit": "tests", "source": "auto-raised as tests are added" },
+    "line_coverage_sim_pct":         { "direction": "min", "value": null, "unit": "%",   "source": "set at M2; strike-sim crate only (cargo-llvm-cov)" },
+    "crash_free_sessions_pct":       { "direction": "min", "value": 99.5, "unit": "%",   "source": "rollout halt threshold" },
+    "anr_rate_pct":                  { "direction": "max", "value": 0.40, "unit": "%",   "source": "below Play bad-behaviour threshold" }
+  }
+}

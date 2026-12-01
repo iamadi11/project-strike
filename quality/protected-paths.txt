@@ -1,0 +1,16 @@
+# Protected paths — PROTECTED (owner approval required to change).
+# Changes to any matching path require owner approval (CODEOWNERS + G0.protected-paths).
+# Syntax: shell-style glob, one per line. '**' matches across directories.
+AGENTS.md
+CLAUDE.md
+.claude/settings.json
+.claude/hooks/**
+.github/**
+quality/gates.yaml
+quality/protected-paths.txt
+tools/ci/**
+docs/adr/**
+strike
+deny.toml
+rust-toolchain.toml
+.config/nextest.toml
