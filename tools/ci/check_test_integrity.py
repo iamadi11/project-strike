@@ -109,7 +109,7 @@ def main(argv=None) -> int:
         if path in old_l and old_l[path] != new_l.get(path, ""):
             violations.append(f"lint table changed in {path}")
         elif path not in old_l and new_l[path] not in ("", "[lints]\nworkspace = true\n"):
-            violations.append(f"new crate {path} has custom lints (use `[lints] workspace = true`)")
+            violations.append(f"new manifest {path} defines its own lint table (crates should use `[lints] workspace = true`)")
     print(f"base={base} ({mb[:12]}) head={head or 'worktree'} tests {old['tests']} -> {new['tests']}")
     return finish(violations, what)
 
