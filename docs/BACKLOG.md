@@ -4,13 +4,13 @@ Ordered. `./strike backlog` works from the top. Each item becomes one or more PR
 Claude may reorder within a milestone and add items; moving items across milestones needs owner agreement.
 
 ## M0 — Foundation & governance
-Status and evidence: `reports/milestones/M0.md`. M0-1 (owner setup) and M0-6 (Android APK) still open.
-- [ ] M0-1 Owner completes `SETUP.md` (repo visibility, branch protection, CODEOWNERS username, release GitHub App)
+Status and evidence: `reports/milestones/M0.md`. All M0 items done; bump to M1 awaits owner approval.
+- [x] M0-1 Owner completes `SETUP.md` (repo visibility, branch protection, CODEOWNERS username, release GitHub App)
 - [x] M0-2 Cargo workspace per `ARCHITECTURE.md` §3 (empty crates compile), `rust-toolchain.toml`, `Justfile`, `deny.toml`, `.gitattributes` + Git LFS
 - [x] M0-3 `tools/ci/`: `run_gates.py`, `check_protected_paths.py`, `check_ratchet.py`, `check_test_integrity.py`, `check_pr_report.py`, `check_boundaries.py`, `secret_scan.sh` — with their own unit tests
 - [x] M0-4 `.claude/` agents, skills, hooks, `settings.json` permission rules; `./strike` CLI (`status`, `verify`, `develop`, `fix`, `ship`, `maintain`, `backlog`)
 - [x] M0-5 GitHub workflows: `pr.yml`, `nightly.yml`, `release.yml` (runs from `main`), CODEOWNERS, PR template
-- [ ] M0-6 `apps/server` (headless, prints version) and `apps/desktop` (window with version overlay) build in CI; `apps/mobile` Android shell builds an APK showing a Bevy scene
+- [x] M0-6 `apps/server` (headless, prints version) and `apps/desktop` (window with version overlay) build in CI; `apps/mobile` Android shell builds an APK showing a Bevy scene
 - [x] M0-7 Pin Bevy/lightyear/avian versions, verify compatibility, update ADR-0001/0003 and `DEPENDENCIES.md`
 - [x] M0-8 `reports/milestones/M0.md` → owner approves bump to M1
 
