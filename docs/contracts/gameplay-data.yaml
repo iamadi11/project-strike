@@ -13,16 +13,19 @@ owner_request: >-
 requirements:
   # Terms: "file" = (path relative to assets/data/, '/'-separated, e.g. "weapons.ron"; UTF-8 RON text).
   # Every error carries the file path; per-entry errors also carry the entry id.
+  # Two different versions (do not mix up): DATA_VERSION = schema number written in every file;
+  # bundled_hash() = content hash of all data files = the join-handshake value (Hello/RoomState
+  # gameplay_data_version, u64).
   behaviour:
     - id: AC-1
       given: the committed assets/data/weapons.ron
-      when: parse_weapons("weapons.ron", text)
+      when: bundled_weapons() (= parse_weapons on the bundled weapons.ron)
       then: >-
         Ok with exactly one weapon, id "tern_ar", whose WeaponSpec is the M0 example rifle from weapon.rs tests:
         600 rpm, 30 base damage, falloff 20-60 m, min damage fraction 0.5. It passes WeaponSpec::validate.
     - id: AC-2
       given: the committed assets/data/movement.ron
-      when: parse_movement("movement.ron", text)
+      when: bundled_movement() (= parse_movement on the bundled movement.ron)
       then: >-
         Ok with exactly one spec, id "default", equal to the provisional Spike A values (walk 4.5, sprint 6.5,
         crouch 2.0 m/s; accel 30, decel 20, gravity 9.81 m/s^2; jump 5.0 m/s) and passing MovementSpec::validate.
@@ -64,11 +67,37 @@ requirements:
         content length, content bytes. Same files in any order -> same hash; changing, adding or removing any byte
         of any path or content -> different hash. The value for the committed assets/data files is pinned in a
         test. For compatibility checks only (accidental mismatch), NOT security: it is trivially forgeable.
+        bundled_hash() = data_hash(FILES), and bundled_weapons()/bundled_movement() parse exactly the FILES
+        texts, so the hashed bytes are the parsed bytes (no runtime IO).
     - id: AC-11
       given: the assets/data directory
       when: the test suite runs
-      then: every file in it is parsed by a test and included in the pinned data_hash, so a new data file cannot
-        silently escape validation or the hash
+      then: >-
+        strike_data::FILES lists exactly the files in assets/data (sorted by path) with identical text, so a new
+        data file cannot silently escape the bundle, validation or the hash
+    - id: AC-12
+      given: a file whose entry list is empty, or a movement file without an entry with id "default"
+      when: parse_*
+      then: Err Empty { file } / Err MissingDefault { file } (checked after every entry passed)
+    - id: AC-13
+      given: text that starts with a UTF-8 BOM
+      when: parse_*
+      then: >-
+        Err Malformed { file, message: "file starts with a UTF-8 BOM; save without BOM" } (a BOM would change
+        the hash while looking identical in an editor)
+    - id: AC-14
+      given: any error
+      when: displayed
+      then: >-
+        it names the file (and entry id), uses schema names only (WeaponSpec, MovementSpec, WeaponsData,
+        MovementData; never internal Rust names), and a failing sim validation is shown as the rule naming its
+        field(s), e.g. "min_damage_frac must be in [0, 1]". An optional RON struct name on the top level must
+        be WeaponsData / MovementData.
+    - id: AC-15
+      given: data_hash input with a non-canonical path (backslash, leading '/', empty, '.' or '..' component)
+        or a duplicate path
+      when: data_hash
+      then: panics (caller bug; documented under "# Panics") instead of hashing two spellings of one file differently
   platforms: [android, ios, pc-host, headless-server]
   offline_behaviour: Pure parsing/hashing of bundled files; no IO in the API, no network.
   multiplayer_behaviour: >-
@@ -80,14 +109,14 @@ requirements:
     - bots, modes, maps or progression data
     - balance tuning (values are the M0 example rifle and provisional Spike A movement)
     - reading files from disk / Bevy asset loading (strike-game's job; the API takes text and bytes)
-    - wiring data_hash into the handshake or into strike-game
+    - wiring bundled_hash into the handshake builder or strike-game (only the handshake field type is widened)
 
 architecture:
   owning_module: crates/strike-data
-  touches_modules: []
-  shared_files: [Cargo.toml, Cargo.lock, docs/DEPENDENCIES.md]
+  touches_modules: [crates/strike-proto (handshake gameplay_data_version u32 -> u64), crates/strike-game (doc only)]
+  shared_files: [Cargo.toml, Cargo.lock, docs/DEPENDENCIES.md, docs/contracts/join-handshake.yaml]
   new_dependencies: [serde 1.0.229 (derive), ron 0.12.3]   # both already in Cargo.lock via Bevy
-  interfaces_changed: [strike_data (new public API)]
+  interfaces_changed: [strike_data (new public API), strike_proto::handshake Hello/RoomState gameplay_data_version u32 -> u64]
   protocol_version_bump: false
   save_schema_bump: false
 
@@ -103,12 +132,19 @@ quality:
       - strike_data::tests::ac7_malformed_text_is_rejected_with_position — AC-7
       - strike_data::tests::ac8_bad_ids_are_rejected — AC-8
       - strike_data::tests::ac9_committed_files_round_trip — AC-9
-      - strike_data::tests::ac10_data_hash_is_pinned_for_committed_files — AC-10
+      - strike_data::tests::ac10_bundled_hash_is_pinned_for_committed_files — AC-10
       - strike_data::tests::ac10_data_hash_matches_fnv1a_reference_vectors — AC-10
       - strike_data::tests::ac10_data_hash_separates_path_and_content — AC-10
-      - strike_data::tests::ac11_every_data_file_is_covered — AC-11
-      - strike_data::tests::errors_name_file_and_id — error context (file + id in Display)
-      - "proptests: weapon_round_trip / movement_round_trip (AC-9), parse_never_panics (AC-7),
+      - strike_data::tests::ac11_files_match_the_data_directory — AC-11
+      - strike_data::tests::ac12_empty_lists_and_missing_default_are_rejected — AC-12
+      - strike_data::tests::ac13_leading_bom_is_rejected — AC-13
+      - strike_data::tests::ac14_messages_use_schema_names_not_internal_ones — AC-14
+      - strike_data::tests::ac14_sim_errors_name_their_fields — AC-14
+      - strike_data::tests::ac15_data_hash_paths_must_be_canonical — AC-15
+      - strike_data::tests::ac15_data_hash_rejects_duplicate_paths — AC-15
+      - strike_data::tests::ac15_data_hash_rejects_non_canonical_paths — AC-15
+      - "proptests: weapon_round_trip / movement_round_trip (AC-9), parse_never_panics and
+        mutated_committed_files_never_panic (AC-7, plus: anything accepted is valid, unique, has default),
         data_hash_ignores_order (AC-10), data_hash_changes_on_any_byte_flip (AC-10)"
     integration: []
     lab_scenarios: []
@@ -139,6 +175,14 @@ decisions:
     The RON entry nests the sim spec under `spec:` and is deserialised with serde's remote derive for
     strike_sim::WeaponSpec / MovementSpec, so strike-sim stays serde-free and a field added to or renamed in a
     sim spec is a compile error in strike-data, not a silently defaulted value.
+  bundled_files: >-
+    The data files are compiled in (include_str!) as strike_data::FILES; bundled_hash and bundled_* use those
+    exact texts, so what is hashed is what is played, the core install needs no IO, and AC-11 keeps FILES equal
+    to the directory.
+  handshake_value: >-
+    The handshake carries bundled_hash() (u64), not DATA_VERSION: the schema number does not change when values
+    do. strike_game::Versions::data stays the schema number (documented on the field; renaming it would need
+    a Bevy-crate rebuild for no behaviour change).
   version_first: >-
     data_version is read with a lenient header pass before the strict pass, so files from a future schema fail
     with UnsupportedVersion instead of a confusing UnknownField.

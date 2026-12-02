@@ -1,8 +1,16 @@
 //! Gameplay data schemas loaded from RON and validated (contract: `docs/contracts/gameplay-data.yaml`).
 //!
-//! The files live in `assets/data/`. This crate does no IO: callers pass the file's path (relative to
-//! `assets/data/`, `/`-separated) and its text, and get strongly typed values back, already checked by
-//! strike-sim's own `validate()`. Errors always name the file, and the entry id where there is one.
+//! The files live in `assets/data/` and are compiled into the build ([`FILES`]), so the core install needs no
+//! IO to load them and the bytes that are hashed ([`bundled_hash`]) are exactly the bytes that are parsed
+//! ([`bundled_weapons`], [`bundled_movement`]). [`parse_weapons`] / [`parse_movement`] take any text, for
+//! tests and tools. Values come back strongly typed and already checked by strike-sim's own `validate()`.
+//! Errors always name the file, and the entry id where there is one.
+//!
+//! Two different "versions" exist, do not mix them up:
+//! - [`DATA_VERSION`]: the schema number written in every file (`data_version: 1`). Files with another number
+//!   are rejected. It does not change when values change.
+//! - [`bundled_hash`]: the content hash of all data files. This is what the join handshake compares
+//!   (`strike_proto::handshake::Hello::gameplay_data_version`), so builds whose values differ can't play together.
 
 use std::collections::HashSet;
 use std::fmt;
@@ -14,7 +22,40 @@ use strike_sim::weapon::{SpecError, WeaponSpec};
 
 /// Schema version of the gameplay data files under `assets/data/`. Every file starts with
 /// `data_version: N`; any other value is rejected (AGENTS.md invariant 6). Bump on any schema change.
+/// NOT the join-handshake value: that is [`bundled_hash`].
 pub const DATA_VERSION: u32 = 1;
+
+const MOVEMENT: (&str, &str) = (
+    "movement.ron",
+    include_str!("../../../assets/data/movement.ron"),
+);
+const WEAPONS: (&str, &str) = (
+    "weapons.ron",
+    include_str!("../../../assets/data/weapons.ron"),
+);
+
+/// Every gameplay data file of this build: (path relative to `assets/data/`, text), sorted by path.
+/// A test checks this matches the `assets/data` directory exactly.
+pub const FILES: &[(&str, &str)] = &[MOVEMENT, WEAPONS];
+
+/// [`data_hash`] of [`FILES`]: the value this build sends and expects in the join handshake.
+pub fn bundled_hash() -> u64 {
+    let files: Vec<(&str, &[u8])> = FILES.iter().map(|(p, t)| (*p, t.as_bytes())).collect();
+    data_hash(&files)
+}
+
+/// The bundled `weapons.ron` (the same bytes [`bundled_hash`] covers), parsed and validated.
+pub fn bundled_weapons() -> Result<Vec<Weapon>, DataError> {
+    parse_weapons(WEAPONS.0, WEAPONS.1)
+}
+
+/// The bundled `movement.ron` (the same bytes [`bundled_hash`] covers), parsed and validated.
+pub fn bundled_movement() -> Result<Vec<Movement>, DataError> {
+    parse_movement(MOVEMENT.0, MOVEMENT.1)
+}
+
+/// The movement entry every `movement.ron` must have.
+pub const DEFAULT_MOVEMENT_ID: &str = "default";
 
 /// One weapon entry of `weapons.ron`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -30,23 +71,15 @@ pub struct Weapon {
 
 /// Field-for-field mirror of [`WeaponSpec`] (serde remote derive): strike-sim stays serde-free, and a field
 /// added to or renamed in the sim spec is a compile error here instead of a silently defaulted value.
+/// Renamed so error messages say `WeaponSpec`, not this internal name.
 #[derive(Serialize, Deserialize)]
-#[serde(remote = "WeaponSpec", deny_unknown_fields)]
+#[serde(remote = "WeaponSpec", rename = "WeaponSpec", deny_unknown_fields)]
 struct WeaponSpecDef {
     rounds_per_minute: u32,
     base_damage: f32,
     falloff_start_m: f32,
     falloff_end_m: f32,
     min_damage_frac: f32,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct WeaponsFile {
-    // Checked by the header pass in `parse_file`; listed so the strict pass accepts the field.
-    #[serde(rename = "data_version")]
-    _data_version: u32,
-    weapons: Vec<Weapon>,
 }
 
 /// One movement entry of `movement.ron`.
@@ -61,7 +94,7 @@ pub struct Movement {
 
 /// Field-for-field mirror of [`MovementSpec`]; see [`WeaponSpecDef`].
 #[derive(Serialize, Deserialize)]
-#[serde(remote = "MovementSpec", deny_unknown_fields)]
+#[serde(remote = "MovementSpec", rename = "MovementSpec", deny_unknown_fields)]
 struct MovementSpecDef {
     walk_speed: f32,
     sprint_speed: f32,
@@ -72,25 +105,45 @@ struct MovementSpecDef {
     jump_speed: f32,
 }
 
+// Top-level structs. Each file has a lenient header (only `data_version`, other fields ignored) read first,
+// so a file from another schema version is reported as a version problem rather than as unknown or missing
+// fields, and a strict one. Header and strict struct share a name, so an optional RON struct name
+// (`WeaponsData(...)`) is accepted or rejected the same way by both passes.
+
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct MovementFile {
+#[serde(rename = "WeaponsData")]
+struct WeaponsHeader {
+    data_version: u32,
+}
+
+#[derive(Deserialize)]
+#[serde(rename = "WeaponsData", deny_unknown_fields)]
+struct WeaponsData {
+    // Checked by the header pass; listed so the strict pass accepts the field.
+    #[serde(rename = "data_version")]
+    _data_version: u32,
+    weapons: Vec<Weapon>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename = "MovementData")]
+struct MovementHeader {
+    data_version: u32,
+}
+
+#[derive(Deserialize)]
+#[serde(rename = "MovementData", deny_unknown_fields)]
+struct MovementData {
     #[serde(rename = "data_version")]
     _data_version: u32,
     movement: Vec<Movement>,
 }
 
-/// Lenient first pass: only `data_version`, other fields ignored, so a file from another schema version is
-/// reported as a version problem rather than as unknown or missing fields.
-#[derive(Deserialize)]
-struct Header {
-    data_version: u32,
-}
-
 /// Why a gameplay data file was rejected. `file` is the path the caller passed in.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DataError {
-    /// Not valid RON, a wrong type, or a missing or repeated field. `message` has ron's `line:column`.
+    /// Not valid RON, a wrong type, a missing or repeated field, or a leading UTF-8 BOM.
+    /// `message` has ron's `line:column` where ron reported the problem.
     Malformed { file: String, message: String },
     /// A field the schema does not define (a typo, or newer data without a `data_version` bump).
     UnknownField {
@@ -104,6 +157,10 @@ pub enum DataError {
         found: u32,
         expected: u32,
     },
+    /// The file's entry list is empty.
+    Empty { file: String },
+    /// `movement.ron` has no entry with id [`DEFAULT_MOVEMENT_ID`].
+    MissingDefault { file: String },
     /// An id that is empty or has characters other than `a-z`, `0-9`, `_`.
     InvalidId { file: String, id: String },
     /// Two entries in one file share an id.
@@ -122,6 +179,30 @@ pub enum DataError {
     },
 }
 
+/// The rule behind each sim error, naming the data fields (strike-sim's errors carry no text).
+fn weapon_rule(e: SpecError) -> &'static str {
+    match e {
+        SpecError::ZeroFireRate => "rounds_per_minute must be > 0",
+        SpecError::NonPositiveDamage => "base_damage must be finite and > 0",
+        SpecError::BadFalloffRange => {
+            "falloff_start_m must be >= 0 and falloff_end_m > falloff_start_m (both finite)"
+        }
+        SpecError::MinDamageFracOutOfRange => "min_damage_frac must be in [0, 1]",
+    }
+}
+
+fn movement_rule(e: MovementSpecError) -> &'static str {
+    match e {
+        MovementSpecError::BadSpeeds => {
+            "crouch_speed, walk_speed and sprint_speed must be finite and > 0, with \
+             crouch_speed <= walk_speed <= sprint_speed"
+        }
+        MovementSpecError::BadAccel => "ground_accel and ground_decel must be finite and > 0",
+        MovementSpecError::BadGravity => "gravity must be finite and > 0",
+        MovementSpecError::BadJump => "jump_speed must be finite and > 0",
+    }
+}
+
 impl fmt::Display for DataError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -135,15 +216,19 @@ impl fmt::Display for DataError {
                 f,
                 "{file}: data_version {found} is not supported (this build reads {expected})"
             ),
+            Self::Empty { file } => write!(f, "{file}: has no entries"),
+            Self::MissingDefault { file } => {
+                write!(f, "{file}: needs an entry with id {DEFAULT_MOVEMENT_ID:?}")
+            }
             Self::InvalidId { file, id } => {
                 write!(f, "{file}: invalid id {id:?} (use only a-z, 0-9 and _)")
             }
             Self::DuplicateId { file, id } => write!(f, "{file}: duplicate id {id:?}"),
             Self::InvalidWeapon { file, id, error } => {
-                write!(f, "{file}: weapon {id:?} is invalid: {error:?}")
+                write!(f, "{file}: weapon {id:?}: {}", weapon_rule(*error))
             }
             Self::InvalidMovement { file, id, error } => {
-                write!(f, "{file}: movement {id:?} is invalid: {error:?}")
+                write!(f, "{file}: movement {id:?}: {}", movement_rule(*error))
             }
         }
     }
@@ -151,89 +236,128 @@ impl fmt::Display for DataError {
 
 impl std::error::Error for DataError {}
 
-/// Parses `weapons.ron`. Checks, in this order: RON syntax, `data_version`, the schema (unknown fields
-/// rejected), then each entry in file order: id, uniqueness, [`WeaponSpec::validate`]. Returns the first error.
+/// Parses `weapons.ron`. Checks, in this order: no BOM, RON syntax, `data_version`, the schema (unknown
+/// fields rejected), a non-empty list, then each entry in file order: id, uniqueness,
+/// [`WeaponSpec::validate`]. Returns the first error.
 pub fn parse_weapons(file: &str, text: &str) -> Result<Vec<Weapon>, DataError> {
-    let parsed: WeaponsFile = parse_file(file, text)?;
-    let mut ids = HashSet::new();
-    for w in &parsed.weapons {
-        check_id(file, &w.id, &mut ids)?;
-        w.spec
-            .validate()
-            .map_err(|error| DataError::InvalidWeapon {
+    check_text(file, text)?;
+    check_version(file, de::<WeaponsHeader>(file, text)?.data_version)?;
+    let weapons = de::<WeaponsData>(file, text)?.weapons;
+    check_entries(file, &weapons, |w| {
+        (
+            w.id.as_str(),
+            w.spec.validate().map_err(|error| DataError::InvalidWeapon {
                 file: file.to_owned(),
                 id: w.id.clone(),
                 error,
-            })?;
-    }
-    Ok(parsed.weapons)
+            }),
+        )
+    })?;
+    Ok(weapons)
 }
 
-/// Parses `movement.ron`, with the same checks and order as [`parse_weapons`] ([`MovementSpec::validate`]).
+/// Parses `movement.ron`, with the same checks and order as [`parse_weapons`] ([`MovementSpec::validate`]),
+/// and finally requires an entry with id [`DEFAULT_MOVEMENT_ID`].
 pub fn parse_movement(file: &str, text: &str) -> Result<Vec<Movement>, DataError> {
-    let parsed: MovementFile = parse_file(file, text)?;
-    let mut ids = HashSet::new();
-    for m in &parsed.movement {
-        check_id(file, &m.id, &mut ids)?;
-        m.spec
-            .validate()
-            .map_err(|error| DataError::InvalidMovement {
-                file: file.to_owned(),
-                id: m.id.clone(),
-                error,
-            })?;
-    }
-    Ok(parsed.movement)
-}
-
-fn parse_file<T: DeserializeOwned>(file: &str, text: &str) -> Result<T, DataError> {
-    let header: Header = ron::from_str(text).map_err(|e| ron_error(file, e))?;
-    if header.data_version != DATA_VERSION {
-        return Err(DataError::UnsupportedVersion {
+    check_text(file, text)?;
+    check_version(file, de::<MovementHeader>(file, text)?.data_version)?;
+    let movement = de::<MovementData>(file, text)?.movement;
+    check_entries(file, &movement, |m| {
+        (
+            m.id.as_str(),
+            m.spec
+                .validate()
+                .map_err(|error| DataError::InvalidMovement {
+                    file: file.to_owned(),
+                    id: m.id.clone(),
+                    error,
+                }),
+        )
+    })?;
+    if !movement.iter().any(|m| m.id == DEFAULT_MOVEMENT_ID) {
+        return Err(DataError::MissingDefault {
             file: file.to_owned(),
-            found: header.data_version,
-            expected: DATA_VERSION,
         });
     }
-    ron::from_str(text).map_err(|e| ron_error(file, e))
+    Ok(movement)
 }
 
-fn ron_error(file: &str, e: ron::error::SpannedError) -> DataError {
-    let message = e.to_string();
-    match e.code {
-        ron::Error::NoSuchStructField { found, .. } => DataError::UnknownField {
+/// A BOM would parse fine in some editors' eyes but changes the hashed bytes: reject it with a clear fix.
+fn check_text(file: &str, text: &str) -> Result<(), DataError> {
+    if text.starts_with('\u{feff}') {
+        return Err(DataError::Malformed {
             file: file.to_owned(),
-            field: found,
-            message,
-        },
-        _ => DataError::Malformed {
-            file: file.to_owned(),
-            message,
-        },
-    }
-}
-
-fn check_id<'a>(file: &str, id: &'a str, seen: &mut HashSet<&'a str>) -> Result<(), DataError> {
-    let well_formed = !id.is_empty()
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
-    if !well_formed {
-        return Err(DataError::InvalidId {
-            file: file.to_owned(),
-            id: id.to_owned(),
-        });
-    }
-    if !seen.insert(id) {
-        return Err(DataError::DuplicateId {
-            file: file.to_owned(),
-            id: id.to_owned(),
+            message: "file starts with a UTF-8 BOM; save without BOM".to_owned(),
         });
     }
     Ok(())
 }
 
+fn check_version(file: &str, found: u32) -> Result<(), DataError> {
+    if found != DATA_VERSION {
+        return Err(DataError::UnsupportedVersion {
+            file: file.to_owned(),
+            found,
+            expected: DATA_VERSION,
+        });
+    }
+    Ok(())
+}
+
+fn de<T: DeserializeOwned>(file: &str, text: &str) -> Result<T, DataError> {
+    ron::from_str(text).map_err(|e| {
+        let message = e.to_string();
+        match e.code {
+            ron::Error::NoSuchStructField { found, .. } => DataError::UnknownField {
+                file: file.to_owned(),
+                field: found,
+                message,
+            },
+            _ => DataError::Malformed {
+                file: file.to_owned(),
+                message,
+            },
+        }
+    })
+}
+
+/// Non-empty list; per entry in order: well-formed id, unique id, then the entry's own validation.
+fn check_entries<E>(
+    file: &str,
+    entries: &[E],
+    id_and_validity: impl Fn(&E) -> (&str, Result<(), DataError>),
+) -> Result<(), DataError> {
+    if entries.is_empty() {
+        return Err(DataError::Empty {
+            file: file.to_owned(),
+        });
+    }
+    let mut seen = HashSet::new();
+    for e in entries {
+        let (id, valid) = id_and_validity(e);
+        let well_formed = !id.is_empty()
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
+        if !well_formed {
+            return Err(DataError::InvalidId {
+                file: file.to_owned(),
+                id: id.to_owned(),
+            });
+        }
+        if !seen.insert(id) {
+            return Err(DataError::DuplicateId {
+                file: file.to_owned(),
+                id: id.to_owned(),
+            });
+        }
+        valid?;
+    }
+    Ok(())
+}
+
 /// Stable 64-bit hash of a set of gameplay data files: `(path relative to assets/data/, raw bytes)`.
+/// Use [`bundled_hash`] for this build's own data.
 ///
 /// For the join-handshake compatibility check (ARCHITECTURE.md §8: hash of `assets/data/**` must match the
 /// host). It catches accidental mismatches only and is NOT a security measure: anyone can forge a collision.
@@ -242,9 +366,22 @@ fn check_id<'a>(file: &str, id: &'a str, seen: &mut HashSet<&'a str>) -> Result<
 /// `(path, bytes)`, each fed as `path.len()` (u64 LE), path bytes, `bytes.len()` (u64 LE), bytes. The length
 /// prefixes keep path/content boundaries unambiguous; sorting makes the input order irrelevant. Bytes are
 /// hashed as given: `.gitattributes` keeps data files LF so every checkout hashes the same.
+///
+/// # Panics
+/// If the paths are not canonical (see [`is_canonical_path`]) or not unique: two spellings of one file
+/// would otherwise hash differently.
 pub fn data_hash(files: &[(&str, &[u8])]) -> u64 {
     let mut sorted = files.to_vec();
     sorted.sort_unstable();
+    assert!(
+        sorted.iter().all(|(p, _)| is_canonical_path(p)),
+        "data_hash: non-canonical path in {:?}",
+        sorted.iter().map(|(p, _)| *p).collect::<Vec<_>>()
+    );
+    assert!(
+        sorted.windows(2).all(|w| w[0].0 != w[1].0),
+        "data_hash: duplicate path"
+    );
     let mut h = FNV_OFFSET;
     for (path, bytes) in sorted {
         for part in [path.as_bytes(), bytes] {
@@ -253,6 +390,15 @@ pub fn data_hash(files: &[(&str, &[u8])]) -> u64 {
         }
     }
     h
+}
+
+/// A path relative to `assets/data/`: `/`-separated (no `\`), no leading `/`, and every component non-empty
+/// and neither `.` nor `..`.
+pub fn is_canonical_path(path: &str) -> bool {
+    !path.contains('\\')
+        && path
+            .split('/')
+            .all(|c| !c.is_empty() && c != "." && c != "..")
 }
 
 const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
@@ -270,11 +416,6 @@ fn fnv1a(mut h: u64, bytes: &[u8]) -> u64 {
 mod tests {
     use super::*;
     use proptest::prelude::*;
-
-    const WEAPONS: &str = include_str!("../../../assets/data/weapons.ron");
-    const MOVEMENT: &str = include_str!("../../../assets/data/movement.ron");
-    /// Every file in assets/data (AC-11 checks the directory has nothing else).
-    const COMMITTED: [(&str, &str); 2] = [("movement.ron", MOVEMENT), ("weapons.ron", WEAPONS)];
 
     /// The M0 example rifle, written from the spec (weapon.rs tests), not from the data file.
     fn m0_rifle() -> WeaponSpec {
@@ -324,8 +465,7 @@ mod tests {
 
     #[test]
     fn ac1_committed_weapons_file_is_the_m0_rifle() {
-        let weapons =
-            parse_weapons("weapons.ron", WEAPONS).expect("committed weapons.ron must load");
+        let weapons = bundled_weapons().expect("committed weapons.ron must load");
         assert_eq!(weapons.len(), 1);
         assert_eq!(weapons[0].id, "tern_ar");
         assert_eq!(weapons[0].spec, m0_rifle());
@@ -334,8 +474,7 @@ mod tests {
 
     #[test]
     fn ac2_committed_movement_file_is_the_provisional_default() {
-        let movement =
-            parse_movement("movement.ron", MOVEMENT).expect("committed movement.ron must load");
+        let movement = bundled_movement().expect("committed movement.ron must load");
         assert_eq!(movement.len(), 1);
         assert_eq!(movement[0].id, "default");
         assert_eq!(movement[0].spec, provisional_movement());
@@ -514,7 +653,7 @@ mod tests {
             })
         );
         // Every committed file carries the current version.
-        for (path, text) in COMMITTED {
+        for (path, text) in FILES {
             assert!(text.contains("data_version: 1,"), "{path}");
         }
         assert_eq!(DATA_VERSION, 1);
@@ -576,78 +715,240 @@ mod tests {
     }
 
     #[test]
-    fn errors_name_file_and_id() {
-        let e = DataError::InvalidWeapon {
-            file: "weapons.ron".into(),
-            id: "tern_ar".into(),
-            error: SpecError::ZeroFireRate,
-        };
-        let text = e.to_string();
-        assert!(
-            text.contains("weapons.ron") && text.contains("tern_ar"),
-            "{text}"
-        );
-    }
-
-    #[test]
     fn ac9_committed_files_round_trip() {
-        for w in parse_weapons("weapons.ron", WEAPONS).unwrap() {
+        for w in bundled_weapons().unwrap() {
             let text = ron::to_string(&w).unwrap();
             assert_eq!(ron::from_str::<Weapon>(&text).unwrap(), w);
         }
-        for m in parse_movement("movement.ron", MOVEMENT).unwrap() {
+        for m in bundled_movement().unwrap() {
             let text = ron::to_string(&m).unwrap();
             assert_eq!(ron::from_str::<Movement>(&text).unwrap(), m);
         }
     }
 
-    fn committed_hash() -> u64 {
-        let files: Vec<(&str, &[u8])> = COMMITTED.iter().map(|(p, t)| (*p, t.as_bytes())).collect();
-        data_hash(&files)
-    }
+    const PINNED_HASH: u64 = 0x19a0_29c3_778c_3f51;
 
     /// Pinned: computed independently (Python FNV-1a over the definition in `data_hash`'s doc) for the
     /// committed files. Any data change must update this value on purpose, in review.
     #[test]
-    fn ac10_data_hash_is_pinned_for_committed_files() {
-        assert_eq!(committed_hash(), 0x19a0_29c3_778c_3f51);
-        let reversed: Vec<(&str, &[u8])> = COMMITTED
+    fn ac10_bundled_hash_is_pinned_for_committed_files() {
+        assert_eq!(bundled_hash(), PINNED_HASH);
+        // The bundled helpers parse exactly the hashed bytes: same paths, same text as FILES.
+        let weapons = FILES.iter().find(|(p, _)| *p == "weapons.ron").unwrap().1;
+        let movement = FILES.iter().find(|(p, _)| *p == "movement.ron").unwrap().1;
+        assert_eq!(bundled_weapons(), parse_weapons("weapons.ron", weapons));
+        assert_eq!(bundled_movement(), parse_movement("movement.ron", movement));
+        assert_eq!(WEAPONS, ("weapons.ron", weapons));
+        assert_eq!(MOVEMENT, ("movement.ron", movement));
+        // Order of the input does not matter; one byte different anywhere does.
+        let reversed: Vec<(&str, &[u8])> = FILES
             .iter()
             .rev()
             .map(|(p, t)| (*p, t.as_bytes()))
             .collect();
-        assert_eq!(data_hash(&reversed), 0x19a0_29c3_778c_3f51);
-        // One byte different anywhere -> different hash.
-        let edited = WEAPONS.replace("600", "601");
+        assert_eq!(data_hash(&reversed), PINNED_HASH);
+        let edited = weapons.replace("600", "601");
         assert_ne!(
             data_hash(&[
-                ("movement.ron", MOVEMENT.as_bytes()),
+                ("movement.ron", movement.as_bytes()),
                 ("weapons.ron", edited.as_bytes())
             ]),
-            committed_hash()
+            PINNED_HASH
         );
     }
 
     #[test]
-    fn ac11_every_data_file_is_covered() {
+    fn ac11_files_match_the_data_directory() {
         let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/data");
         let mut on_disk: Vec<String> = std::fs::read_dir(dir)
             .expect("assets/data exists")
             .map(|e| e.unwrap().file_name().into_string().unwrap())
             .collect();
         on_disk.sort();
-        let covered: Vec<&str> = COMMITTED.iter().map(|(p, _)| *p).collect();
+        let listed: Vec<&str> = FILES.iter().map(|(p, _)| *p).collect();
         assert_eq!(
-            on_disk, covered,
-            "new data file: parse it in a test and add it to COMMITTED"
+            on_disk, listed,
+            "every assets/data file must be in strike_data::FILES (sorted)"
         );
-        for (path, text) in COMMITTED {
-            let on_disk = std::fs::read_to_string(format!("{dir}/{path}")).unwrap();
-            assert_eq!(on_disk, text, "{path} changed since compile");
+        for (path, text) in FILES {
+            let bytes = std::fs::read_to_string(format!("{dir}/{path}")).unwrap();
+            assert_eq!(&bytes, text, "{path} changed since compile");
         }
-        // And each one is parsed by its loader.
-        assert!(parse_movement("movement.ron", MOVEMENT).is_ok());
-        assert!(parse_weapons("weapons.ron", WEAPONS).is_ok());
+    }
+
+    #[test]
+    fn ac12_empty_lists_and_missing_default_are_rejected() {
+        assert_eq!(
+            parse_weapons("w.ron", "(data_version: 1, weapons: [])"),
+            Err(DataError::Empty {
+                file: "w.ron".into()
+            })
+        );
+        assert_eq!(
+            parse_movement("m.ron", "(data_version: 1, movement: [])"),
+            Err(DataError::Empty {
+                file: "m.ron".into()
+            })
+        );
+        let no_default = movement_file(&movement_entry("heavy", MOVE_SPEC));
+        assert_eq!(
+            parse_movement("m.ron", &no_default),
+            Err(DataError::MissingDefault {
+                file: "m.ron".into()
+            })
+        );
+        let with_default = movement_file(&format!(
+            "{}{}",
+            movement_entry("heavy", MOVE_SPEC),
+            movement_entry("default", MOVE_SPEC)
+        ));
+        assert_eq!(
+            parse_movement("m.ron", &with_default).map(|m| m.len()),
+            Ok(2)
+        );
+    }
+
+    #[test]
+    fn ac13_leading_bom_is_rejected() {
+        let weapons = format!("\u{feff}{}", WEAPONS.1);
+        let movement = format!("\u{feff}{}", MOVEMENT.1);
+        let want = |file: &str| DataError::Malformed {
+            file: file.into(),
+            message: "file starts with a UTF-8 BOM; save without BOM".into(),
+        };
+        assert_eq!(parse_weapons("w.ron", &weapons), Err(want("w.ron")));
+        assert_eq!(parse_movement("m.ron", &movement), Err(want("m.ron")));
+    }
+
+    fn malformed_message(r: Result<Vec<Weapon>, DataError>) -> String {
+        match r {
+            Err(DataError::Malformed { message, .. } | DataError::UnknownField { message, .. }) => {
+                message
+            }
+            other => panic!("expected a parse error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn ac14_messages_use_schema_names_not_internal_ones() {
+        // Missing spec field: ron names the struct.
+        let spec = RIFLE_SPEC.replace("min_damage_frac: 0.5", "");
+        let m = malformed_message(parse_weapons(
+            "w.ron",
+            &weapons_file(&weapon_entry("a", &spec)),
+        ));
+        assert!(m.contains("WeaponSpec") && !m.contains("Def"), "{m}");
+        let spec = MOVE_SPEC.replace("jump_speed: 5.0", "");
+        let r = parse_movement("m.ron", &movement_file(&movement_entry("default", &spec)));
+        let m = match r {
+            Err(DataError::Malformed { message, .. }) => message,
+            other => panic!("{other:?}"),
+        };
+        assert!(m.contains("MovementSpec") && !m.contains("Def"), "{m}");
+        // Named top-level struct: the right name is accepted, a wrong one gets the schema name, never an
+        // internal one like Header.
+        let named = format!(
+            "WeaponsData{}",
+            weapons_file(&weapon_entry("a", RIFLE_SPEC))
+        );
+        assert!(parse_weapons("w.ron", &named).is_ok());
+        let wrong = format!("Weapons{}", weapons_file(&weapon_entry("a", RIFLE_SPEC)));
+        let m = malformed_message(parse_weapons("w.ron", &wrong));
+        assert!(m.contains("WeaponsData") && !m.contains("Header"), "{m}");
+        let named = format!(
+            "MovementData{}",
+            movement_file(&movement_entry("default", MOVE_SPEC))
+        );
+        assert!(parse_movement("m.ron", &named).is_ok());
+    }
+
+    #[test]
+    fn ac14_sim_errors_name_their_fields() {
+        let weapon = [
+            (SpecError::ZeroFireRate, &["rounds_per_minute"][..]),
+            (SpecError::NonPositiveDamage, &["base_damage"]),
+            (
+                SpecError::BadFalloffRange,
+                &["falloff_start_m", "falloff_end_m"],
+            ),
+            (
+                SpecError::MinDamageFracOutOfRange,
+                &["min_damage_frac", "[0, 1]"],
+            ),
+        ];
+        for (error, fields) in weapon {
+            let e = DataError::InvalidWeapon {
+                file: "weapons.ron".into(),
+                id: "tern_ar".into(),
+                error,
+            };
+            let text = e.to_string();
+            assert!(
+                text.contains("weapons.ron") && text.contains("tern_ar"),
+                "{text}"
+            );
+            for f in fields {
+                assert!(text.contains(f), "{error:?}: {text}");
+            }
+        }
+        let movement = [
+            (
+                MovementSpecError::BadSpeeds,
+                &["crouch_speed", "walk_speed", "sprint_speed"][..],
+            ),
+            (
+                MovementSpecError::BadAccel,
+                &["ground_accel", "ground_decel"],
+            ),
+            (MovementSpecError::BadGravity, &["gravity"]),
+            (MovementSpecError::BadJump, &["jump_speed"]),
+        ];
+        for (error, fields) in movement {
+            let e = DataError::InvalidMovement {
+                file: "movement.ron".into(),
+                id: "default".into(),
+                error,
+            };
+            let text = e.to_string();
+            assert!(
+                text.contains("movement.ron") && text.contains("default"),
+                "{text}"
+            );
+            for f in fields {
+                assert!(text.contains(f), "{error:?}: {text}");
+            }
+        }
+    }
+
+    #[test]
+    fn ac15_data_hash_paths_must_be_canonical() {
+        for ok in ["weapons.ron", "maps/arena.ron", "a/b/c"] {
+            assert!(is_canonical_path(ok), "{ok}");
+        }
+        for bad in [
+            "",
+            "/weapons.ron",
+            "maps\\arena.ron",
+            "../x.ron",
+            "a/../b",
+            "./a",
+            "a//b",
+            "a/",
+        ] {
+            assert!(!is_canonical_path(bad), "{bad:?}");
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "duplicate path")]
+    fn ac15_data_hash_rejects_duplicate_paths() {
+        data_hash(&[("a.ron", b"x"), ("a.ron", b"y")]);
+    }
+
+    #[test]
+    #[should_panic(expected = "non-canonical path")]
+    fn ac15_data_hash_rejects_non_canonical_paths() {
+        data_hash(&[("../a.ron", b"x")]);
     }
 
     /// Official FNV-1a 64 test vectors (http://www.isthe.com/chongo/tech/comp/fnv/).
@@ -723,7 +1024,7 @@ mod tests {
 
     fn arb_files() -> impl Strategy<Value = Vec<(String, Vec<u8>)>> {
         proptest::collection::btree_map(
-            "[a-z/._]{1,12}",
+            "[a-z_]{1,6}(/[a-z_]{1,6}){0,2}(\\.ron)?",
             proptest::collection::vec(any::<u8>(), 0..64),
             1..6,
         )
@@ -747,8 +1048,8 @@ mod tests {
         }
 
         #[test]
-        fn movement_round_trip(spec in arb_movement(), id in "[a-z0-9_]{1,16}") {
-            let m = Movement { id, spec };
+        fn movement_round_trip(spec in arb_movement()) {
+            let m = Movement { id: DEFAULT_MOVEMENT_ID.into(), spec };
             let file = format!("(data_version: 1, movement: [{}])", ron::to_string(&m).unwrap());
             prop_assert_eq!(parse_movement("m.ron", &file), Ok(vec![m]));
         }
@@ -757,6 +1058,39 @@ mod tests {
         fn parse_never_panics(text in ".{0,200}") {
             let _ = parse_weapons("w.ron", &text);
             let _ = parse_movement("m.ron", &text);
+        }
+
+        /// AC-7 on realistic input: the committed files with random byte flips, truncation and splicing.
+        /// Never panics; anything accepted still satisfies the guarantees (valid specs, unique ids).
+        #[test]
+        fn mutated_committed_files_never_panic(
+            a in 0..FILES.len(), b in 0..FILES.len(),
+            flips in proptest::collection::vec((any::<usize>(), 0u8..8), 0..4),
+            cut in any::<usize>(), splice_at in any::<usize>(), op in 0u8..3,
+        ) {
+            let base = FILES[a].1.as_bytes();
+            let mut bytes = base.to_vec();
+            match op {
+                0 => for (at, bit) in &flips { let i = at % bytes.len(); bytes[i] ^= 1 << bit; },
+                1 => bytes.truncate(cut % (bytes.len() + 1)),
+                _ => {
+                    let other = FILES[b].1.as_bytes();
+                    bytes.truncate(cut % (bytes.len() + 1));
+                    bytes.extend_from_slice(&other[splice_at % (other.len() + 1)..]);
+                }
+            }
+            let text = String::from_utf8_lossy(&bytes);
+            if let Ok(ws) = parse_weapons("w.ron", &text) {
+                prop_assert!(!ws.is_empty() && ws.iter().all(|w| w.spec.validate().is_ok()));
+                let ids: HashSet<&str> = ws.iter().map(|w| w.id.as_str()).collect();
+                prop_assert_eq!(ids.len(), ws.len());
+            }
+            if let Ok(ms) = parse_movement("m.ron", &text) {
+                prop_assert!(ms.iter().all(|m| m.spec.validate().is_ok()));
+                prop_assert!(ms.iter().any(|m| m.id == DEFAULT_MOVEMENT_ID));
+                let ids: HashSet<&str> = ms.iter().map(|m| m.id.as_str()).collect();
+                prop_assert_eq!(ids.len(), ms.len());
+            }
         }
 
         #[test]
@@ -784,6 +1118,12 @@ mod tests {
             } else {
                 bytes[at - path.len()] ^= 1 << bit;
             }
+            // Paths must stay canonical and unique (data_hash's contract).
+            prop_assume!(changed.iter().all(|(p, _)| is_canonical_path(p)));
+            let mut paths: Vec<&str> = changed.iter().map(|(p, _)| p.as_str()).collect();
+            paths.sort_unstable();
+            paths.dedup();
+            prop_assume!(paths.len() == changed.len());
             prop_assert_ne!(before, hash_of(&changed));
         }
     }
