@@ -6,7 +6,7 @@ name: dev-cache
 
 on:
   push:
-    branches: [dev, ci/shared-dev-cache]   # TEMP: second branch only to verify this workflow before merge; removed before review
+    branches: [dev]
   workflow_dispatch:
 
 permissions:
