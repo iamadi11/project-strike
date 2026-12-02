@@ -7120,6 +7120,9 @@ version = "0.1.0"
 [[package]]
 name = "strike-proto"
 version = "0.1.0"
+dependencies = [
+ "proptest",
+]
 
 [[package]]
 name = "strike-render"
