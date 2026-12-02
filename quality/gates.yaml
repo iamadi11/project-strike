@@ -64,6 +64,10 @@ gates:
     active_from: M1
     tiers: [pr, nightly, release]
     command: just test-unit
+    # Cold builds (empty/evicted cache, Cargo.lock change) compile Bevy for tests in ~20 min on hosted runners;
+    # warm builds take minutes. The shared dev cache (dev-cache.yml) keeps runs warm; this only stops cold ones
+    # from timing out as not_executed.
+    timeout_s: 2700
   - id: G2.integration
     name: Headless Bevy integration tests (MinimalPlugins apps)
     active_from: M2
