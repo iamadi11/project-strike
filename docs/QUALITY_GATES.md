@@ -42,6 +42,15 @@ don't exist yet (the original "fail closed" rule would otherwise block everythin
 | G6.upgrade | | | | | | | ● | ● |
 | G6.release-integrity | | | | | | | | ● |
 
+### How the PR tier runs in CI
+The PR tier is split across two required checks on `dev`:
+- **`gates / pr`** (`pr.yml`) runs every PR-tier gate that builds or tests code (G1, G2), using the PR's own tools.
+  It skips the G0 gates, so its result never depends on the owner's approval.
+- **`gates / governance`** (`governance.yml`) runs the G0 gates (protected paths, ratchet, test integrity, PR report)
+  with `dev`'s copy of `tools/ci`, reading the PR head only as data.
+After a review, `review-rerun.yml` re-runs only the governance check (seconds). Nothing is rebuilt.
+Locally, `./strike verify pr` still runs the whole tier.
+
 ## 3. Result semantics
 
 | Result | Meaning | Counts as |

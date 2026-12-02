@@ -1,15 +1,15 @@
-# PR tier — PROTECTED. Required status check on `dev`: "gates / pr".
-# Runs the PR's own copy of the tools (builds/tests need it); the base-judged governance checks live in
-# governance.yml ("gates / governance"), which is also required.
-#
-# Reviews are handled by review-rerun.yml, which re-runs this workflow's original run. It must stay a separate
-# workflow: a skipped "gates / pr" job in a review-triggered run would count as a passing required check.
+# PR tier, build half — PROTECTED. Required status check on `dev`: "gates / pr".
+# The PR tier is split across two required checks:
+#   gates / pr          (this file)       every PR-tier gate that builds or tests code, using the PR's own tools
+#   gates / governance  (governance.yml)  the approval/PR-body dependent G0 gates, judged by dev's copy of tools/ci
+# This job skips the G0 gates, so its result never depends on the owner's approval and a review never needs a
+# rebuild. Reviews re-run only the governance check (review-rerun.yml).
 name: gates
 
 on:
   pull_request:
     branches: [dev]
-    types: [opened, synchronize, reopened, edited, ready_for_review]
+    types: [opened, synchronize, reopened, ready_for_review]   # not `edited`: the PR body is governance's job
 
 permissions:
   contents: read
@@ -27,8 +27,6 @@ jobs:
     timeout-minutes: 40
     env:
       CARGO_TERM_COLOR: always
-      STRIKE_BASE_REF: origin/dev
-      STRIKE_OWNER: ${{ vars.STRIKE_OWNER }}
       STRIKE_SHA: ${{ github.event.pull_request.head.sha }}   # report the commit actually tested, not the merge ref
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -36,25 +34,6 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
           persist-credentials: false
-
-      - name: Fetch base branch
-        run: git fetch --no-tags origin +refs/heads/dev:refs/remotes/origin/dev
-
-      - name: Owner approval (GitHub reviews API)
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: |
-          approved=false
-          if [ -n "$STRIKE_OWNER" ]; then
-            approved=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/reviews" \
-              | python3 tools/ci/owner_approval.py --owner "$STRIKE_OWNER" --head-sha "$HEAD_SHA")
-          else
-            echo "::warning::repository variable STRIKE_OWNER is not set — owner approval can never be detected"
-          fi
-          echo "STRIKE_OWNER_APPROVED=$approved" >> "$GITHUB_ENV"
-          echo "owner approved: $approved"
 
       - name: Rust toolchain (rust-toolchain.toml)
         run: rustup toolchain install && rustup show active-toolchain
@@ -88,7 +67,10 @@ jobs:
         run: python3 -m unittest discover -s tools/ci/tests -t tools/ci/tests -v
 
       - name: PR tier gates
-        run: python3 tools/ci/run_gates.py --tier pr --json reports/gates/pr.json
+        # G0.* run in governance.yml (base-judged); see the header.
+        run: >-
+          python3 tools/ci/run_gates.py --tier pr --json reports/gates/pr.json
+          --skip G0.protected-paths --skip G0.baseline-ratchet --skip G0.test-integrity --skip G0.pr-report
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
