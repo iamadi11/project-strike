@@ -9,19 +9,21 @@ owner_request: >-
   step, and input validation at the trust boundary. No networking, no serialization format yet.
 
 requirements:
-  # Terms: "room" = RoomState (host side, trusted). "hello" = Hello (client side, untrusted).
-  # MAX_PLAYERS = 8 (PRODUCT.md), MAX_CONTENT_ENTRIES = 64, MAX_CONTENT_ID_BYTES = 64, MAX_NAME_CHARS = 16.
+  # Terms: "room" = RoomState (host side, built by the host, checked by RoomState::validate).
+  # "hello" = Hello (client side, untrusted). MAX_PLAYERS = 8 (PRODUCT.md), MAX_CONTENT_ENTRIES = 64,
+  # MAX_CONTENT_ID_BYTES = 64, MAX_NAME_BYTES = 16, MAX_PASSWORD_BYTES = 64.
   behaviour:
     - id: AC-1
-      given: a room with a free slot and a hello whose protocol, app major.minor, gameplay data version and
-        content hashes equal the room's requirements and whose name is valid (password correct if one is set)
+      given: a valid room with a free slot and a hello whose protocol, app major.minor, sim version, gameplay
+        data version and content hashes equal the room's requirements and whose name is valid (password
+        correct if one is set)
       when: decide(room, hello, password)
       then: Accept { match_id = room.match_id, server_tick = room.tick, assigned_player_id = lowest player id
-        in 0..effective_capacity not already in room.players }
+        in 0..capacity not already in room.players }
     - id: AC-2
       given: hello.protocol_version != room.protocol_version (any value, higher or lower)
       when: decide
-      then: Reject ProtocolMismatch { host, client } — exact match required (ARCHITECTURE.md §8), checked first
+      then: Reject ProtocolMismatch { host, client } — exact match required (ARCHITECTURE.md §8)
     - id: AC-3
       given: app versions differ in major or minor
       when: decide
@@ -39,30 +41,38 @@ requirements:
         MissingContent wins over ContentMismatch. Extra (non-required) client content is ignored.
         (AGENTS.md invariant 5)
     - id: AC-6
-      given: no free player id below effective_capacity = min(room.capacity, 8)
+      given: a valid room with no free player id below capacity
       when: decide
       then: Reject RoomFull
     - id: AC-7
-      given: room.password = Some(p)
-      when: decide with password None or Some(q != p)
-      then: Reject WrongPassword. A room without a password ignores any supplied password.
+      given: a room password
+      when: decide
+      then: >-
+        Room password None and Some("") both mean "no password": any client password (None, "", other) is
+        ignored. Otherwise client None and Some("") are equal, and anything but the exact password ->
+        WrongPassword. The password is the LAST check, so with any other failure present the right and the
+        wrong password produce the same reason (no password oracle).
     - id: AC-8
-      given: hello.player_name is empty, longer than 16 chars, has leading/trailing space, or contains a char
-        that is not alphanumeric / space / '-' / '_' / '.' (so control and invisible format chars are rejected)
+      given: >-
+        a hello.player_name that is empty, longer than 16 bytes, contains any char other than A-Z a-z 0-9
+        space - _ . (so any non-ASCII: control, invisible fillers, combining marks, bidi, look-alikes), starts
+        or ends with anything but an ASCII letter/digit, or contains two consecutive spaces
       when: decide
       then: Reject InvalidName
     - id: AC-9
-      given: an oversized hello — more than 64 content entries, or a content id longer than 64 bytes
+      given: an oversized hello — more than 64 content entries, a content id longer than 64 bytes, or a client
+        password longer than 64 bytes
       when: decide
       then: Reject MalformedHello, before any per-entry content comparison
     - id: AC-10
       given: several checks fail at once
       when: decide
       then: >-
-        the first failing check in this order is returned: protocol, malformed (size bounds), app version,
-        data version, content (missing, then mismatch), capacity, password, name
+        the first failing check in this order is returned: invalid room (HostMisconfigured), protocol,
+        size bounds (MalformedHello), name, app version, sim version, data version, missing content,
+        content mismatch, capacity, password
     - id: AC-11
-      given: any room, any hello, any password (arbitrary strings, sizes, values)
+      given: any room (valid or not), any hello, any password (arbitrary strings, sizes, values)
       when: decide and RejectReason::user_message
       then: no panic; same inputs always give the same output
     - id: AC-12
@@ -71,14 +81,34 @@ requirements:
       then: >-
         non-empty text that names the problem and a next step (e.g. "Host is on 1.2.0, you're on 1.1.0 —
         update both to the latest version."); version mismatches include both the host's and the client's
-        version; no third-party names or trademarks
+        version; the InvalidName text states exactly the AC-8 rule; no third-party names or trademarks
+    - id: AC-13
+      given: hello.sim_version != room.sim_version
+      when: decide
+      then: Reject SimVersionMismatch { host, client } — exact match
+    - id: AC-14
+      given: a room with capacity outside 1..=8, more than 64 required entries, a required id over 64 bytes,
+        a password over 64 bytes, a player id >= capacity, or a duplicate player id
+      when: RoomState::validate / decide
+      then: validate returns the specific RoomError; decide fails closed with HostMisconfigured
+    - id: AC-15
+      given: any RejectReason
+      when: code()
+      then: >-
+        frozen wire codes ProtocolMismatch 0, MalformedHello 1, AppVersionMismatch 2, DataVersionMismatch 3,
+        MissingContent 4, ContentMismatch 5, RoomFull 6, WrongPassword 7, InvalidName 8,
+        SimVersionMismatch 9, HostMisconfigured 10; Unknown { code } carries any other code and tells the
+        player to update. The enum is #[non_exhaustive].
   platforms: [android, ios, pc-host, headless-server]
   offline_behaviour: Pure function, no IO; works identically with no internet (LAN-only play).
   multiplayer_behaviour: >-
     Host-authoritative: only the host runs decide(); the client never decides its own admission
-    (invariant 2). Wire note for the encoding task: the Hello's protocol_version and the
-    Reject(ProtocolMismatch) reply must use a layout that does not change between protocol versions,
-    otherwise a mismatched client cannot read why it was rejected.
+    (invariant 2). Room metadata (versions, required content ids, full or not) is public, like a LAN
+    discovery advert; only the password is secret. Wire notes for the encoding task: the Hello's
+    protocol_version and the Reject(ProtocolMismatch) layout (code 0 + host/client u32) must never change;
+    other reasons travel as their frozen code. The strike-net decoder must enforce every byte cap
+    (content entries, content id, name, password) BEFORE allocating — decide()'s checks run on an
+    already-decoded Hello and do not prevent memory-exhaustion DoS on their own.
   non_goals:
     - wire encoding (bitcode/serde choice comes later)
     - transport, discovery, timeouts, retries, join-attempt rate limiting (strike-net)
@@ -87,6 +117,9 @@ requirements:
     - reconnect tokens / reconnect window
     - snapshot payload in Accept
     - human-readable content names/sizes in MissingContent (needs strike-content manifests)
+    - player-name uniqueness / deduplication within a room (strike-net / UI)
+    - non-ASCII player names (v1 limitation; needs Unicode category + normalisation data, future ADR). If ever
+      allowed, the UI must render names with bidi isolation.
 
 architecture:
   owning_module: crates/strike-proto (handshake)
@@ -105,14 +138,18 @@ quality:
       - strike_proto::handshake::tests::ac3_app_major_minor_must_match_patch_may_differ — AC-3
       - strike_proto::handshake::tests::ac4_data_version_must_match — AC-4
       - strike_proto::handshake::tests::ac5_missing_and_mismatched_content_are_distinct — AC-5
-      - strike_proto::handshake::tests::ac6_full_room_rejects_and_capacity_is_clamped_to_8 — AC-6
-      - strike_proto::handshake::tests::ac7_password — AC-7
+      - strike_proto::handshake::tests::ac6_full_room_rejects — AC-6
+      - strike_proto::handshake::tests::ac7_password_is_checked_last_and_empty_means_none — AC-7
       - strike_proto::handshake::tests::ac8_invalid_names_are_rejected — AC-8
       - strike_proto::handshake::tests::ac9_oversized_hello_is_malformed — AC-9
       - strike_proto::handshake::tests::ac10_precedence_order — AC-10
       - strike_proto::handshake::tests::ac12_messages_name_versions_and_next_step — AC-12
-      - "proptests: decide_never_panics_and_is_deterministic (AC-11), matching_hello_accepted_while_capacity (AC-1),
-        single_flip_gives_specific_reason (AC-2..AC-5), precedence_holds_for_any_mismatch_set (AC-10),
+      - strike_proto::handshake::tests::ac13_sim_version_must_match_exactly — AC-13
+      - strike_proto::handshake::tests::ac14_invalid_room_fails_closed — AC-14
+      - strike_proto::handshake::tests::ac15_reason_codes_are_frozen — AC-15
+      - "proptests: decide_never_panics_and_is_deterministic (AC-11), matching_hello_accepted_while_capacity (AC-1,
+        slot oracle by construction), single_flip_gives_specific_reason (AC-2..AC-5, AC-8, AC-13),
+        precedence_holds_for_any_mismatch_set (AC-10), password_is_no_oracle (AC-7),
         version_messages_contain_both_versions (AC-12)"
     integration: []
     lab_scenarios: []
@@ -121,10 +158,11 @@ quality:
       expectation: O(required content + MAX_CONTENT_ENTRIES) per join; runs once per join attempt
   gameplay_parity_impact: none
   security:
-    - Hello is untrusted: size bounds on content entries/ids and name, allowlist charset for names
+    - Hello is untrusted: byte caps on content entries/ids, name and password; ASCII allowlist for names
     - decide() never panics on any input (proptest); no unbounded work beyond the size bounds
+    - password is checked last, so a correct password only ever yields a real join (proptest password_is_no_oracle)
+    - an invalid RoomState fails closed (HostMisconfigured) instead of admitting extra players
     - reasons echo only host-owned content ids, never client-supplied strings
-    - wrong-password is not evaluated when the room is full (no oracle on a full room)
 
 compatibility:
   protocol_version: unchanged
@@ -132,9 +170,9 @@ compatibility:
   minimum_device_tier: Low
 
 observability:
-  logs: []                      # strike-net logs the RejectReason variant (no player name: privacy)
+  logs: []                      # strike-net logs the RejectReason code (no player name: privacy)
   metrics: []
-  failure_signals: [rising MalformedHello or ProtocolMismatch counts after a release]
+  failure_signals: [rising MalformedHello, ProtocolMismatch or HostMisconfigured counts after a release]
 
 release:
   feature_flag: none
@@ -142,12 +180,20 @@ release:
 
 decisions:
   precedence: >-
-    Ordered from "cannot talk at all" to "fix it in the join dialog": protocol (nothing else in the hello can
-    be trusted to mean the same thing), size bounds (stop work on oversized input early), app version and data
-    version (needs a store update), content (needs a download), capacity (try later / another room),
-    password and name (typo-level fixes). Reporting the costliest fix first means the user never fixes a
-    cheap problem only to hit an expensive one next.
+    Invalid room first (fail closed), then protocol (nothing else in the hello can be trusted to mean the
+    same thing), size bounds (stop work on oversized input early), name (the client's own input), the
+    versions (need an update), content (needs a download), capacity, and the password LAST. Any check after
+    the password would let anyone confirm a password without joining ("right password -> that reason, wrong
+    password -> WrongPassword"). The price: room metadata (versions, required content ids, full or not) is
+    public, the same information a LAN discovery advert carries.
   app_version_rule: >-
     major.minor must match, patch may differ. ARCHITECTURE.md §8 leaves the app rule open ("—"); NETWORKING.md
-    §3's example message compares major.minor ("Host is on 1.2, you're on 1.1"). Patch releases are fixes; any
-    patch that changes the wire or gameplay data is still caught by the exact protocol and data version checks.
+    §3's example message compares major.minor ("Host is on 1.2, you're on 1.1"). The app version is not what
+    keeps a match consistent: the wire is checked by the exact PROTOCOL_VERSION, gameplay rules by the exact
+    sim_version (strike_sim::SIM_VERSION, which every gameplay-affecting code change must bump), and data by
+    the exact gameplay data version. A patch that changes gameplay code without bumping SIM_VERSION is a bug
+    in that patch.
+  name_rule: >-
+    ASCII only in v1 (A-Z a-z 0-9, space, - _ .; letter/digit at both ends; no double spaces; 1-16 chars).
+    std has no Unicode general-category or normalisation data, and is_alphanumeric admits invisible fillers
+    and combining marks, so Unicode names wait for a future ADR.
