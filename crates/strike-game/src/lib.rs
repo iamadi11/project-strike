@@ -10,6 +10,8 @@ pub use strike_sim::TICK_HZ;
 pub struct Versions {
     pub app: &'static str,
     pub protocol: u32,
+    /// Gameplay data *schema* number (`strike_data::DATA_VERSION`). Not the join-handshake value: the
+    /// handshake compares the data content hash, `strike_data::bundled_hash()`.
     pub data: u32,
     pub sim: u32,
 }

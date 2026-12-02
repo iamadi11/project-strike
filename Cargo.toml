@@ -17,8 +17,11 @@ publish = false
 bevy = { version = "=0.20.1", default-features = false }
 lightyear = { version = "=0.31.0", default-features = false }
 avian3d = { version = "=0.8.0", default-features = false }
-# Planned for M1+ (lightyear_avian3d =0.31.0, mdns-sd 0.22, serde 1, ron 0.12, rand_chacha 0.10,
-# glam 0.33): added here only when first used — Cargo warns on unused workspace deps.
+# data (strike-data); both already locked via Bevy, so no new crates in the tree
+serde = { version = "1.0.229", features = ["derive"] }
+ron = "0.12.3"
+# Planned for M1+ (lightyear_avian3d =0.31.0, mdns-sd 0.22, rand_chacha 0.10, glam 0.33): added here only
+# when first used — Cargo warns on unused workspace deps.
 # Versions verified in docs/DEPENDENCIES.md.
 # test-only
 proptest = "1"

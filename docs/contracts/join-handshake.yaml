@@ -29,9 +29,12 @@ requirements:
       when: decide
       then: Reject AppVersionMismatch { host, client }. A patch-only difference is accepted (see decisions).
     - id: AC-4
-      given: hello.gameplay_data_version != room.gameplay_data_version
+      given: hello.gameplay_data_version != room.gameplay_data_version (u64, all 64 bits compared)
       when: decide
-      then: Reject DataVersionMismatch
+      then: >-
+        Reject DataVersionMismatch. The value is the gameplay data content hash (strike_data::bundled_hash(),
+        FNV-1a 64 over assets/data/**, gameplay-data contract AC-10), NOT strike_data::DATA_VERSION (the
+        data files' schema number). Widened from u32 to u64 on 2026-12-02 (no wire format existed yet).
     - id: AC-5
       given: a gameplay-critical content id required by the room
       when: decide

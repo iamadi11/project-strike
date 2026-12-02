@@ -68,8 +68,10 @@ pub struct Hello {
     pub app_version: AppVersion,
     /// `strike_sim::SIM_VERSION` of the client build; must equal the host's.
     pub sim_version: u32,
-    /// Hash-derived version of `assets/data/**`; must equal the host's.
-    pub gameplay_data_version: u32,
+    /// Content hash of the bundled gameplay data (`strike_data::bundled_hash()`, FNV-1a 64 over
+    /// `assets/data/**`); must equal the host's. NOT `strike_data::DATA_VERSION`, which is only the schema
+    /// number of the data files: two builds with the same schema but different values must not match.
+    pub gameplay_data_version: u64,
     /// Content the client has installed, id → hash. May include more than the host requires.
     pub content: BTreeMap<ContentId, ContentHash>,
     /// Guest player name (no accounts on LAN).
@@ -201,7 +203,8 @@ pub struct RoomState {
     pub protocol_version: u32,
     pub app_version: AppVersion,
     pub sim_version: u32,
-    pub gameplay_data_version: u32,
+    /// The host's `strike_data::bundled_hash()` (see [`Hello::gameplay_data_version`]).
+    pub gameplay_data_version: u64,
     /// Gameplay-critical content every player must match (invariant 5).
     pub required_content: BTreeMap<ContentId, ContentHash>,
     /// Slots offered, `1..=MAX_PLAYERS`.
@@ -482,7 +485,8 @@ mod tests {
 
     #[test]
     fn ac4_data_version_must_match() {
-        for data in [6, 8, 0] {
+        // 7 is the room's value; the high-bit cases differ from it only above bit 31 (full 64-bit compare).
+        for data in [6, 8, 0, 7 | (1 << 32), 7 | (1 << 63), u64::MAX] {
             let h = Hello {
                 gameplay_data_version: data,
                 ..hello()
@@ -957,7 +961,7 @@ mod tests {
     /// Any room, usually invalid.
     fn arb_room() -> impl Strategy<Value = RoomState> {
         (
-            (0u32..3, arb_version(), 0u32..3, 0u32..3),
+            (0u32..3, arb_version(), 0u32..3, 0u64..3),
             proptest::collection::btree_map(arb_id(), any::<ContentHash>(), 0..10),
             any::<u8>(),
             proptest::collection::vec(any::<u8>(), 0..12),
@@ -985,7 +989,7 @@ mod tests {
 
     fn arb_hello() -> impl Strategy<Value = Hello> {
         (
-            (0u32..3, arb_version(), 0u32..3, 0u32..3),
+            (0u32..3, arb_version(), 0u32..3, 0u64..3),
             proptest::collection::btree_map(arb_id(), any::<ContentHash>(), 0..80),
             prop_oneof![
                 any::<String>(),
@@ -1016,7 +1020,7 @@ mod tests {
                         any::<u32>(),
                         any::<(u32, u32, u32)>(),
                         any::<u32>(),
-                        any::<u32>(),
+                        any::<u64>(),
                     ),
                     proptest::collection::btree_map("[a-z.]{1,20}", any::<ContentHash>(), 2..10),
                     any::<u8>(),
@@ -1047,7 +1051,7 @@ mod tests {
                         players,
                         password: password.clone(),
                         match_id: u64::from(p) << 7,
-                        tick: u64::from(d),
+                        tick: d,
                     };
                     let hello = Hello {
                         protocol_version: p,

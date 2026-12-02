@@ -7058,6 +7058,12 @@ version = "0.1.0"
 [[package]]
 name = "strike-data"
 version = "0.1.0"
+dependencies = [
+ "proptest",
+ "ron",
+ "serde",
+ "strike-sim",
+]
 
 [[package]]
 name = "strike-desktop"

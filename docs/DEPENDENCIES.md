@@ -13,7 +13,9 @@ engine-trio compatibility evidence.
 | bevy | =0.20.1 | MIT OR Apache-2.0 | strike-game, strike-client, apps/desktop, apps/mobile | Engine (ADR-0001) | bootstrap/m0 |
 | lightyear | =0.31.0 (`std` only for now) | MIT OR Apache-2.0 | strike-net | Networking (ADR-0003); linked at M0 to prove it resolves with Bevy 0.20.1 | bootstrap/m0 |
 | avian3d | =0.8.0 (`3d`, `parry-f32`) | MIT OR Apache-2.0 | strike-game | Physics; linked at M0 to prove it resolves with Bevy 0.20.1 | bootstrap/m0 |
-| proptest | 1 (1.12.0 locked) | MIT OR Apache-2.0 | strike-sim, strike-proto (dev) | Property tests | bootstrap/m0 |
+| proptest | 1 (1.12.0 locked) | MIT OR Apache-2.0 | strike-sim, strike-proto, strike-data (dev) | Property tests | bootstrap/m0 |
+| serde | 1.0.229 (`derive`; 1.0.229 locked) | MIT OR Apache-2.0 | strike-data | Typed deserialisation of gameplay data (remote derive onto strike-sim specs). Already in the tree via Bevy: no new crates | feat/gameplay-data |
+| ron | 0.12.3 (0.12.3 locked) | MIT OR Apache-2.0 | strike-data | RON parser for `assets/data/*.ron` (ARCHITECTURE.md §6). Same version Bevy 0.20.1 already locks: no duplicate | feat/gameplay-data |
 
 ## Planned (versions checked at M0, added to `[workspace.dependencies]` when first used)
 
@@ -22,7 +24,7 @@ engine-trio compatibility evidence.
 | lightyear_avian3d | =0.31.0 | MIT OR Apache-2.0 | strike-net/strike-game | requires avian3d ^0.8, Bevy ^0.20 |
 | mdns-sd | 0.22 | MIT OR Apache-2.0 | strike-net | LAN discovery (M1-3) |
 | bevy_enhanced_input | matching Bevy 0.20 — check at M1 | MIT OR Apache-2.0 | strike-input | Input actions |
-| serde / ron / bitcode | 1 / 0.12 / check at M1 | MIT OR Apache-2.0 | proto, data | Serialization |
+| bitcode | check at M1 | MIT OR Apache-2.0 | proto | Wire serialization (serde/ron now direct deps, above) |
 | rand_chacha | 0.10 | MIT OR Apache-2.0 | strike-sim | Seeded RNG (matches Bevy's rand 0.10) |
 | glam | 0.33 | MIT OR Apache-2.0 | strike-sim | Math; same major as bevy_math 0.20 |
 | insta / criterion | latest (dev) | Apache-2.0 / MIT OR Apache-2.0 | tests | Snapshots / benches |

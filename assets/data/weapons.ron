@@ -1,0 +1,20 @@
+// Gameplay data: weapons. Schema: strike_data::parse_weapons (crates/strike-data/src/lib.rs).
+// Units: rounds per minute, hit points, metres. Changing any value is a balance change (AGENTS.md invariant 11)
+// and changes the gameplay data hash, so hosts and clients on different data cannot play together.
+(
+    data_version: 1,
+    weapons: [
+        (
+            // The M0 example rifle (strike-sim weapon.rs tests). Not tuned for balance.
+            id: "tern_ar",
+            name: "Tern AR",
+            spec: (
+                rounds_per_minute: 600,
+                base_damage: 30.0,
+                falloff_start_m: 20.0,
+                falloff_end_m: 60.0,
+                min_damage_frac: 0.5,
+            ),
+        ),
+    ],
+)
