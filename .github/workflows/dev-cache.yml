@@ -1,0 +1,74 @@
+# Shared build cache writer — PROTECTED.
+# After every push to dev, compile exactly what the PR tier compiles (clippy + unit-test build) and save ONE cache
+# entry for dev. PR runs and nightly restore it and never save. GitHub lets PR runs read caches from their base
+# branch, and the repo cache quota is 10 GB; one ~3 GB entry for dev leaves room, many per-PR entries didn't.
+name: dev-cache
+
+on:
+  push:
+    branches: [dev]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: write   # delete superseded dev cache entries
+
+concurrency:
+  group: dev-cache
+  cancel-in-progress: true   # only the newest dev commit matters
+
+jobs:
+  warm:
+    name: dev-cache / warm
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Cache key for this run
+        run: echo "KEY=dev-${RUNNER_OS}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-${GITHUB_RUN_ID}" >> "$GITHUB_ENV"
+      - name: Rust toolchain (rust-toolchain.toml)
+        run: rustup toolchain install && rustup show active-toolchain
+      - name: Restore previous dev cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: ${{ env.KEY }}
+          restore-keys: |
+            dev-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-
+            dev-${{ runner.os }}-
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: cargo-nextest@0.9.151
+      - name: Linux system libraries for Bevy
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev
+      - name: Build what the PR tier builds
+        run: |
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo nextest run --workspace --exclude strike-server --exclude strike-desktop --exclude strike-mobile --lib --bins --profile ci --no-run
+      - name: Save dev cache
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: ${{ env.KEY }}
+      - name: Delete superseded dev cache entries
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ github.ref }}
+        run: |
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/caches?ref=$REF&key=dev-" \
+            --jq '.actions_caches[] | select(.key != env.KEY) | .id' |
+          while read -r id; do
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/caches/$id" && echo "deleted superseded cache $id"
+          done
