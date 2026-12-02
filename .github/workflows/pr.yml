@@ -59,10 +59,9 @@ jobs:
       - name: Rust toolchain (rust-toolchain.toml)
         run: rustup toolchain install && rustup show active-toolchain
 
-      # Restore: exact PR cache, else any PR cache, else the latest nightly cache from dev (PR runs can read
-      # caches of the base branch). Saved separately below so a failed run still keeps its build cache.
-      - name: Restore cargo cache
-        id: cargo-cache
+      # Restore the shared dev build cache (saved only by dev-cache.yml after each merge to dev). PR runs never
+      # save: a ~3 GB cache per PR filled the 10 GB repo quota and evicted dev's shared cache.
+      - name: Restore cargo cache (dev)
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -70,10 +69,10 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-          key: pr-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          key: dev-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
           restore-keys: |
-            pr-${{ runner.os }}-
-            nightly-${{ runner.os }}-
+            dev-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-
+            dev-${{ runner.os }}-
 
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
@@ -90,18 +89,6 @@ jobs:
 
       - name: PR tier gates
         run: python3 tools/ci/run_gates.py --tier pr --json reports/gates/pr.json
-
-      # Also after a failure: a red run (e.g. before the owner's approval) still did the expensive compile.
-      - name: Save cargo cache
-        if: always() && steps.cargo-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-            target
-          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
