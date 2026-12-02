@@ -18,6 +18,12 @@
 	<string>0.1.0</string>
 	<key>CFBundleVersion</key>
 	<string>1</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Project Strike uses your local network to find and join games with friends nearby.</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_strike._udp</string>
+	</array>
 	<key>UILaunchStoryboardName</key>
 	<string>LaunchScreen</string>
 	<key>UIRequiresFullScreen</key>
