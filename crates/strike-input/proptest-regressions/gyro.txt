@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 50f5367d8d3ae1999af34a8564fc8bef6af47e96b873d5088976314e895d419a # shrinks to s = GyroAimSettings { mode: Always, sensitivity: 0.01, invert_y: false, deadzone_rad_s: 0.0, smoothing_tau_s: 0.0 }, rates = [[0.0, 0.0, 0.0], [0.91402656, 0.0, 0.0]]
