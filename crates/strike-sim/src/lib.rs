@@ -16,6 +16,9 @@ pub const TICK_HZ: u32 = 30;
 /// Simulation tick counter.
 pub type Tick = u64;
 
+/// Identity of a player or bot within a match (hitbox owner, shooter, damage source).
+pub type PlayerId = u32;
+
 /// Minimal 3D vector in metres (or metres/second). Y is up; the ground plane is X/Z.
 ///
 /// ponytail: hand-rolled because glam (allowed by ARCHITECTURE.md §3) is not a dependency yet and only

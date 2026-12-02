@@ -1,8 +1,9 @@
-//! Movement rules: kinematic ground movement, jumping, and the server's move validation.
+//! Movement rules: kinematic ground movement and jumping, simulated by the server from player inputs.
 //!
-//! Flat world for now: the ground is the plane y = 0 and nothing else exists. Collision with real map
-//! geometry is the engine's job (strike-game / avian). These rules decide speeds, accelerations and which
-//! displacements are physically possible — the part the server needs to reject impossible client moves.
+//! Authority (ARCHITECTURE.md §4, NETWORKING.md §4): clients send [`MoveInput`]s; the server runs [`step`]
+//! itself and never accepts a client-claimed position or velocity. Hostile input is sanitised inside `step`.
+//! Collision is the engine's job (strike-game / avian): the caller reports the ground height under the
+//! player each tick and these rules decide speeds, accelerations, jumping and landing on that height.
 //! Values come from data (`strike-data`) in later milestones; nothing here is tuned for balance.
 
 use crate::Vec3;
@@ -98,7 +99,7 @@ impl MoveInput {
     }
 }
 
-/// Kinematic state of one player. `grounded` means standing on the floor (y = 0).
+/// Server-owned kinematic state of one player. `grounded` means standing on the ground the engine reported.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct MoveState {
     pub position: Vec3,
@@ -108,25 +109,36 @@ pub struct MoveState {
 
 /// Advances `state` by one fixed step of `dt` seconds. `spec` must have passed [`MovementSpec::validate`].
 ///
+/// `ground` is the height of walkable ground directly under the player, as resolved by the engine (which
+/// handles walls, slopes and steps), or `None` over a void. The player stands only if it was grounded and
+/// its feet are at or below that height; it lands when it falls to it. A non-finite height counts as `None`.
+///
 /// Pure function: same arguments, same bits. `dt` is the server's fixed tick (not client data); a non-finite
 /// or non-positive `dt` returns the state unchanged.
 ///
 /// Horizontal: on the ground, velocity moves toward `wish * stance cap` by at most `ground_accel * dt`
-/// (`ground_decel * dt` with no input), then is clamped to the stance cap. Position uses the new velocity
-/// (semi-implicit Euler). Vertical: exact constant-gravity kinematics within the tick, landing on y = 0.
+/// (`ground_decel * dt` with no input), then is clamped down to the stance cap. Position uses the new
+/// velocity (semi-implicit Euler). Vertical: exact constant-gravity kinematics within the tick.
 ///
-/// ponytail: changing stance on the ground clamps speed to the new cap instantly, and there is no air control
-/// (airborne horizontal velocity is only clamped to `sprint_speed`). Smoothing/slide/air control is crouch
-/// polish, out of scope for M1-2.
-pub fn step(state: &MoveState, input: &MoveInput, spec: &MovementSpec, dt: f32) -> MoveState {
+/// ponytail: changing stance on the ground clamps speed to the new cap instantly, there is no air control
+/// (airborne horizontal velocity is only clamped to `sprint_speed`), and no step-down snapping (ground below
+/// the feet means falling). Smoothing/slide/air control is crouch polish, out of scope for M1-2.
+pub fn step(
+    state: &MoveState,
+    input: &MoveInput,
+    ground: Option<f32>,
+    spec: &MovementSpec,
+    dt: f32,
+) -> MoveState {
     if !(dt.is_finite() && dt > 0.0) {
         return *state;
     }
-    // A grounded flag above the floor is inconsistent; treat it as airborne so it can never jump mid-air.
-    let mut grounded = state.grounded && state.position.y <= 0.0;
+    let ground = ground.filter(|g| g.is_finite());
+    // Walking off a ledge (no ground, or ground below the feet) ends contact.
+    let standing_on = ground.filter(|&g| state.grounded && state.position.y <= g);
 
     let mut horizontal = Vec3::new(state.velocity.x, 0.0, state.velocity.z);
-    let cap = if grounded {
+    let cap = if standing_on.is_some() {
         let cap = spec.max_ground_speed(input);
         let wish = input.wish_dir();
         let (target, rate) = if wish == Vec3::ZERO {
@@ -142,23 +154,23 @@ pub fn step(state: &MoveState, input: &MoveInput, spec: &MovementSpec, dt: f32) 
     let horizontal = clamp_length(horizontal, cap);
     let mut position = state.position + horizontal * dt;
 
-    // Nothing launches a player upward faster than a jump.
-    let mut vy = state.velocity.y.min(spec.jump_speed);
-    if grounded && input.jump {
-        vy = spec.jump_speed;
-        grounded = false;
-    }
-    if grounded {
-        vy = 0.0;
-    } else {
-        position.y = state.position.y + vy * dt - 0.5 * spec.gravity * dt * dt;
-        vy -= spec.gravity * dt;
-        if position.y <= 0.0 {
-            position.y = 0.0;
-            vy = 0.0;
-            grounded = true;
+    let (y, vy, grounded) = match standing_on {
+        Some(g) if !input.jump => (g, 0.0, true),
+        _ => {
+            // Jump impulse only with ground contact; otherwise nothing launches a player upward faster
+            // than a jump.
+            let (y0, vy0) = match standing_on {
+                Some(g) => (g, spec.jump_speed),
+                None => (state.position.y, state.velocity.y.min(spec.jump_speed)),
+            };
+            let y = y0 + vy0 * dt - 0.5 * spec.gravity * dt * dt;
+            match ground {
+                Some(g) if y <= g => (g, 0.0, true),
+                _ => (y, vy0 - spec.gravity * dt, false),
+            }
         }
-    }
+    };
+    position.y = y;
 
     MoveState {
         position,
@@ -182,86 +194,14 @@ fn clamp_length(v: Vec3, max: f32) -> Vec3 {
     if len > max { v * (max / len) } else { v }
 }
 
-/// Why [`validate_move`] rejected a claimed move.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MoveRejection {
-    /// `dt` is non-finite or <= 0, or `tolerance` is non-finite or < 0.
-    BadParams,
-    NonFinite,
-    /// Horizontal displacement or speed above `sprint_speed` (teleport / speed hack).
-    TooFast,
-    /// Rising, or upward speed, beyond what a jump allows (fly hack).
-    TooHigh,
-    /// Dropping, or downward speed, beyond free fall from the previous vertical speed.
-    TooLow,
-    BelowFloor,
-    /// Claims to be standing on the floor while in the air (would allow infinite jumps).
-    GroundedInAir,
-}
-
-/// Server-side check that `next` is reachable from the authoritative `prev` within `dt` seconds.
-///
-/// Accepts every output of [`step`] (with any `tolerance` covering float rounding, e.g. 1e-3). `tolerance`
-/// is absolute slack added to every bound: metres for positions, m/s for velocities. Non-finite values are
-/// rejected first and the remaining bounds are written to fail closed on NaN. The claimed velocity and `grounded` flag are checked too, because the
-/// server uses `next` as the next tick's `prev`.
-pub fn validate_move(
-    prev: &MoveState,
-    next: &MoveState,
-    dt: f32,
-    spec: &MovementSpec,
-    tolerance: f32,
-) -> Result<(), MoveRejection> {
-    if !(dt.is_finite() && dt > 0.0 && tolerance.is_finite() && tolerance >= 0.0) {
-        return Err(MoveRejection::BadParams);
-    }
-    let finite = prev.position.is_finite()
-        && prev.velocity.is_finite()
-        && next.position.is_finite()
-        && next.velocity.is_finite();
-    if !finite {
-        return Err(MoveRejection::NonFinite);
-    }
-
-    let d = next.position - prev.position;
-    let ground_distance = (d.x * d.x + d.z * d.z).sqrt();
-    let ground_speed =
-        (next.velocity.x * next.velocity.x + next.velocity.z * next.velocity.z).sqrt();
-    let max_speed = spec.sprint_speed + tolerance;
-    if !(ground_distance <= spec.sprint_speed * dt + tolerance && ground_speed <= max_speed) {
-        return Err(MoveRejection::TooFast);
-    }
-
-    // Upward speed never exceeds jump_speed, and gravity only slows it.
-    if !(d.y <= spec.jump_speed * dt + tolerance && next.velocity.y <= spec.jump_speed + tolerance)
-    {
-        return Err(MoveRejection::TooHigh);
-    }
-
-    // Fastest legal descent: free fall starting from the previous downward speed.
-    let fall_speed = prev.velocity.y.min(0.0);
-    let min_dy = fall_speed * dt - 0.5 * spec.gravity * dt * dt;
-    let min_vy = fall_speed - spec.gravity * dt;
-    if !(d.y >= min_dy - tolerance && next.velocity.y >= min_vy - tolerance) {
-        return Err(MoveRejection::TooLow);
-    }
-
-    if next.position.y < -tolerance {
-        return Err(MoveRejection::BelowFloor);
-    }
-    if next.grounded && next.position.y > tolerance {
-        return Err(MoveRejection::GroundedInAir);
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use proptest::prelude::*;
 
     const DT: f32 = 1.0 / 30.0;
-    const TOL: f32 = 1e-3;
+    /// Open flat ground at y = 0, as the engine would report it.
+    const FLOOR: Option<f32> = Some(0.0);
 
     fn spec() -> MovementSpec {
         MovementSpec {
@@ -295,7 +235,7 @@ mod tests {
 
     fn run(mut s: MoveState, input: MoveInput, ticks: usize) -> MoveState {
         for _ in 0..ticks {
-            s = step(&s, &input, &spec(), DT);
+            s = step(&s, &input, FLOOR, &spec(), DT);
         }
         s
     }
@@ -303,6 +243,18 @@ mod tests {
     fn close(a: f32, b: f32) -> bool {
         (a - b).abs() <= 1e-4
     }
+
+    fn jump() -> MoveInput {
+        MoveInput {
+            jump: true,
+            ..MoveInput::default()
+        }
+    }
+
+    /// Final state of `golden_trace_is_bit_exact` as `f32::to_bits` of position xyz then velocity xyz.
+    const GOLDEN: [u32; 6] = [
+        1086613142, 3213408969, 1086429019, 3221225472, 3230826236, 0,
+    ];
 
     // AC-1
     #[test]
@@ -406,7 +358,7 @@ mod tests {
         let mut s = standing();
         let mut expected_x = 0.0;
         for n in 1..=5 {
-            s = step(&s, &walk(1.0, 0.0), &spec(), DT);
+            s = step(&s, &walk(1.0, 0.0), FLOOR, &spec(), DT);
             let v = (n as f32).min(4.5);
             expected_x += v * DT; // semi-implicit Euler: position uses the new velocity
             assert!(close(s.velocity.x, v), "tick {n}: {}", s.velocity.x);
@@ -468,7 +420,7 @@ mod tests {
             ..standing()
         };
         for wish in [[0.0, 1.0], [0.0, 3.0]] {
-            let s = step(&moving, &walk(wish[0], wish[1]), &spec(), DT);
+            let s = step(&moving, &walk(wish[0], wish[1]), FLOOR, &spec(), DT);
             let k = 1.0 / 2.0f32.sqrt();
             assert!(
                 close(s.velocity.x, 4.5 - k) && close(s.velocity.z, k),
@@ -485,14 +437,14 @@ mod tests {
             ..standing()
         };
         for n in 1..=6 {
-            s = step(&s, &MoveInput::default(), &spec(), DT);
+            s = step(&s, &MoveInput::default(), FLOOR, &spec(), DT);
             assert!(
                 close(s.velocity.x, 4.5 - n as f32 * 20.0 / 30.0),
                 "tick {n}"
             );
             assert_eq!(s.velocity.z, 0.0);
         }
-        s = step(&s, &MoveInput::default(), &spec(), DT);
+        s = step(&s, &MoveInput::default(), FLOOR, &spec(), DT);
         assert_eq!(s.velocity, Vec3::ZERO);
     }
 
@@ -504,11 +456,11 @@ mod tests {
             jump: true,
             ..MoveInput::default()
         };
-        let mut s = step(&standing(), &jump, &spec(), DT);
+        let mut s = step(&standing(), &jump, FLOOR, &spec(), DT);
         assert!(!s.grounded);
         let mut apex: f32 = s.position.y;
         for tick in 2..=30 {
-            s = step(&s, &MoveInput::default(), &spec(), DT);
+            s = step(&s, &MoveInput::default(), FLOOR, &spec(), DT);
             let t = tick as f32 * DT;
             let y = 5.0 * t - 0.5 * 9.81 * t * t;
             assert!(
@@ -524,7 +476,7 @@ mod tests {
             apex = apex.max(s.position.y);
         }
         assert!(apex <= 25.0 / 19.62 + 1e-4 && apex > 1.27, "apex {apex}");
-        s = step(&s, &MoveInput::default(), &spec(), DT);
+        s = step(&s, &MoveInput::default(), FLOOR, &spec(), DT);
         assert!(s.grounded && s.position.y == 0.0 && s.velocity.y == 0.0);
     }
 
@@ -539,14 +491,14 @@ mod tests {
             jump: true,
             ..walk(1.0, 0.0)
         };
-        let mut s = step(&moving, &takeoff, &spec(), DT);
+        let mut s = step(&moving, &takeoff, FLOOR, &spec(), DT);
         // Mid-air: jump held, stick pulled backwards. Neither re-jumps nor steers.
         let air = MoveInput {
             jump: true,
             ..walk(-1.0, 0.0)
         };
         for tick in 2..=10 {
-            s = step(&s, &air, &spec(), DT);
+            s = step(&s, &air, FLOOR, &spec(), DT);
             assert!(close(s.velocity.x, 4.5), "tick {tick}");
         }
         assert!(
@@ -562,89 +514,149 @@ mod tests {
             velocity: Vec3::new(4.5, 0.0, 0.0),
             ..standing()
         };
-        let released = step(&moving, &MoveInput::default(), &spec(), DT);
+        let released = step(&moving, &MoveInput::default(), FLOOR, &spec(), DT);
         for wish in [
             [f32::NAN, 1.0],
             [f32::INFINITY, 0.0],
             [0.0, f32::NEG_INFINITY],
         ] {
             assert_eq!(
-                step(&moving, &walk(wish[0], wish[1]), &spec(), DT),
+                step(&moving, &walk(wish[0], wish[1]), FLOOR, &spec(), DT),
                 released,
                 "{wish:?} must count as no input"
             );
         }
         for dt in [f32::NAN, f32::INFINITY, 0.0, -DT] {
             assert_eq!(
-                step(&moving, &walk(1.0, 0.0), &spec(), dt),
+                step(&moving, &walk(1.0, 0.0), FLOOR, &spec(), dt),
                 moving,
                 "dt {dt}"
             );
         }
+        // A corrupt ground height from the engine counts as no ground: fall, never snap or jump.
+        let falling = step(&moving, &jump(), None, &spec(), DT);
+        for g in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(step(&moving, &jump(), Some(g), &spec(), DT), falling, "{g}");
+        }
+        assert!(!falling.grounded && falling.velocity.y < 0.0);
     }
 
-    // AC-6: at 30 Hz the sprint cap allows 6.5/30 = 0.2167 m per tick and a jump rises at most 5/30 = 0.1667 m.
+    // AC-4: ground comes from the engine. On a platform at y = 2 the player stands at 2, and a jump from it
+    // follows y = 2 + 5t - 9.81 t²/2 (y = 3.27375 at t = 0.5 s) and lands back on 2 on tick 31.
     #[test]
-    fn validate_accepts_legal_and_rejects_cheats() {
-        use MoveRejection::*;
-        let s = spec();
-        let prev = standing();
-        let check = |next: MoveState| validate_move(&prev, &next, DT, &s, TOL);
-        let at = |x: f32, y: f32| MoveState {
-            position: Vec3::new(x, y, 0.0),
+    fn stands_and_jumps_on_platform() {
+        let platform = Some(2.0);
+        let mut s = MoveState {
+            position: Vec3::new(0.0, 2.0, 0.0),
             ..standing()
         };
-
-        assert_eq!(check(step(&prev, &walk(1.0, 0.0), &s, DT)), Ok(()));
-        assert_eq!(
-            check(at(6.5 / 30.0, 0.0)),
-            Ok(()),
-            "exactly sprint speed is legal"
+        for _ in 0..30 {
+            s = step(&s, &MoveInput::default(), platform, &spec(), DT);
+        }
+        assert!(
+            s.grounded && s.position.y == 2.0 && s.velocity.y == 0.0,
+            "{s:?}"
         );
-        assert_eq!(check(at(10.0, 0.0)), Err(TooFast), "teleport");
-        assert_eq!(check(at(1.5 * 6.5 / 30.0, 0.0)), Err(TooFast), "speed hack");
-        let forged_speed = MoveState {
-            velocity: Vec3::new(20.0, 0.0, 0.0),
-            ..prev
+        s = step(&s, &jump(), platform, &spec(), DT);
+        for tick in 2..=30 {
+            s = step(&s, &MoveInput::default(), platform, &spec(), DT);
+            assert!(!s.grounded, "tick {tick}");
+            if tick == 15 {
+                assert!((s.position.y - 3.27375).abs() < 1e-3, "{}", s.position.y);
+            }
+        }
+        s = step(&s, &MoveInput::default(), platform, &spec(), DT);
+        assert!(
+            s.grounded && s.position.y == 2.0 && s.velocity.y == 0.0,
+            "{s:?}"
+        );
+
+        // Dropped from y = 5 at rest onto it: 3 m takes sqrt(6 / 9.81) = 0.782 s = 23.5 ticks.
+        let mut s = MoveState {
+            position: Vec3::new(0.0, 5.0, 0.0),
+            ..MoveState::default()
         };
-        assert_eq!(check(forged_speed), Err(TooFast));
+        for _ in 0..23 {
+            s = step(&s, &MoveInput::default(), platform, &spec(), DT);
+        }
+        assert!(!s.grounded && s.position.y > 2.0, "{s:?}");
+        s = step(&s, &MoveInput::default(), platform, &spec(), DT);
+        assert!(s.grounded && s.position.y == 2.0, "{s:?}");
+    }
 
-        let air = |y: f32, vy: f32| MoveState {
-            position: Vec3::new(0.0, y, 0.0),
-            velocity: Vec3::new(0.0, vy, 0.0),
-            grounded: false,
+    // AC-4: walking off a ledge (no ground reported) starts a fall that keeps horizontal speed and cannot
+    // jump; 10 ticks later y = -9.81/2 (1/3)² = -0.545. Ground 3 m down is reached after
+    // sqrt(6 / 9.81) = 0.782 s, i.e. on tick 24. Ground below the feet (no step-down snapping) also falls.
+    #[test]
+    fn walking_off_ledge_falls_to_lower_ground() {
+        let moving = MoveState {
+            velocity: Vec3::new(4.5, 0.0, 0.0),
+            ..standing()
         };
-        assert_eq!(check(air(1.0, 0.0)), Err(TooHigh), "fly hack");
-        assert_eq!(check(air(0.1, 10.0)), Err(TooHigh), "forged launch speed");
-
-        let high = air(10.0, 0.0);
-        let drop = |next: MoveState| validate_move(&high, &next, DT, &s, TOL);
-        assert_eq!(drop(air(5.0, 0.0)), Err(TooLow), "dropped 5 m in one tick");
-        assert_eq!(drop(air(10.0, -100.0)), Err(TooLow), "forged fall speed");
-        assert_eq!(drop(step(&high, &MoveInput::default(), &s, DT)), Ok(()));
-
-        let falling = air(0.01, -3.0);
-        assert_eq!(
-            validate_move(&falling, &air(-0.05, -3.3), DT, &s, TOL),
-            Err(BelowFloor)
-        );
-        let hover = air(0.1, 0.0);
-        let claims_ground = MoveState {
-            grounded: true,
-            ..hover
+        let forward_jump = MoveInput {
+            jump: true,
+            ..walk(1.0, 0.0)
         };
-        assert_eq!(
-            validate_move(&hover, &claims_ground, DT, &s, TOL),
-            Err(GroundedInAir)
-        );
+        let mut s = moving;
+        for tick in 1..=10 {
+            s = step(&s, &forward_jump, None, &spec(), DT);
+            assert!(
+                !s.grounded && s.velocity.y < 0.0,
+                "tick {tick}: jumped without ground"
+            );
+            assert!(close(s.velocity.x, 4.5), "tick {tick}");
+        }
+        assert!((s.position.y + 0.545).abs() < 1e-3, "{}", s.position.y);
+        let lower = Some(-3.0);
+        for _ in 11..=23 {
+            s = step(&s, &MoveInput::default(), lower, &spec(), DT);
+        }
+        assert!(!s.grounded && s.position.y > -3.0, "{s:?}");
+        s = step(&s, &MoveInput::default(), lower, &spec(), DT);
+        assert!(s.grounded && s.position.y == -3.0, "{s:?}");
 
-        assert_eq!(check(at(f32::NAN, 0.0)), Err(NonFinite));
-        assert_eq!(validate_move(&prev, &prev, 0.0, &s, TOL), Err(BadParams));
-        assert_eq!(
-            validate_move(&prev, &prev, DT, &s, f32::NAN),
-            Err(BadParams)
+        let stepped_down = step(&moving, &jump(), Some(-1.0), &spec(), DT);
+        assert!(
+            !stepped_down.grounded && stepped_down.velocity.y < 0.0,
+            "{stepped_down:?}"
         );
-        assert_eq!(validate_move(&prev, &prev, DT, &s, -1.0), Err(BadParams));
+    }
+
+    // AC-5: golden trace. The bits are pinned, not derived: the test fails if the rules change (bump
+    // SIM_VERSION and re-pin deliberately) or if a target computes different floats, which CI catches when
+    // it runs this on other targets (e.g. aarch64 vs x86_64).
+    #[test]
+    fn golden_trace_is_bit_exact() {
+        let sprint = MoveInput {
+            sprint: true,
+            ..walk(0.6, 0.8)
+        };
+        let crouch = MoveInput {
+            crouch: true,
+            ..walk(-1.0, 0.0)
+        };
+        let mut script: Vec<(MoveInput, Option<f32>)> = Vec::new();
+        script.extend([(walk(1.0, 0.0), FLOOR); 20]);
+        script.extend([(sprint, FLOOR); 10]);
+        script.push((jump(), FLOOR));
+        script.extend([(sprint, FLOOR); 35]); // ~30.6 ticks of air, then sprinting again
+        script.extend([(crouch, FLOOR); 10]);
+        script.extend([(walk(0.0, -1.0), None); 10]);
+        // Still falling toward ground at -1.5, so the final state has non-trivial bits everywhere.
+        script.extend([(walk(0.3, -0.4), Some(-1.5)); 4]);
+        let mut s = standing();
+        for (input, ground) in &script {
+            s = step(&s, input, *ground, &spec(), DT);
+        }
+        let (p, v) = (s.position, s.velocity);
+        // Physics cross-check: 14 ticks of free fall since the ledge, no air control.
+        let t = 14.0 * DT;
+        assert!(
+            (p.y + 0.5 * 9.81 * t * t).abs() < 1e-3 && (v.y + 9.81 * t).abs() < 1e-3,
+            "{s:?}"
+        );
+        let bits = [p.x, p.y, p.z, v.x, v.y, v.z].map(f32::to_bits);
+        assert_eq!((bits, s.grounded), (GOLDEN, false), "{s:?}");
     }
 
     fn valid_spec() -> impl Strategy<Value = MovementSpec> {
@@ -669,17 +681,21 @@ mod tests {
             )
     }
 
-    /// Consistent states: grounded implies on the floor. Velocities may be anything (step clamps them).
-    fn any_state() -> impl Strategy<Value = MoveState> {
+    /// States standing on, or above, a ground at `g`. Velocities may be anything (step clamps them).
+    fn any_state() -> impl Strategy<Value = (MoveState, f32)> {
         (
             (-1000.0f32..1000.0, 0.0f32..50.0, -1000.0f32..1000.0),
             (-50.0f32..50.0, -50.0f32..50.0, -50.0f32..50.0),
             any::<bool>(),
+            -10.0f32..10.0,
         )
-            .prop_map(|((x, y, z), (vx, vy, vz), grounded)| MoveState {
-                position: Vec3::new(x, if grounded { 0.0 } else { y }, z),
-                velocity: Vec3::new(vx, vy, vz),
-                grounded,
+            .prop_map(|((x, h, z), (vx, vy, vz), grounded, g)| {
+                let state = MoveState {
+                    position: Vec3::new(x, if grounded { g } else { g + h }, z),
+                    velocity: Vec3::new(vx, vy, vz),
+                    grounded,
+                };
+                (state, g)
             })
     }
 
@@ -694,89 +710,78 @@ mod tests {
         )
     }
 
-    fn inputs() -> impl Strategy<Value = Vec<MoveInput>> {
-        proptest::collection::vec(any_input(), 1..120)
+    /// Inputs with the ground the engine reports each tick: usually the same floor, sometimes a void or a
+    /// different height (ledges, platforms).
+    fn script() -> impl Strategy<Value = Vec<(MoveInput, Option<f32>)>> {
+        let ground = prop_oneof![
+            4 => Just(Some(0.0)),
+            1 => Just(None),
+            1 => (-10.0f32..10.0).prop_map(Some),
+        ];
+        proptest::collection::vec((any_input(), ground), 1..120)
     }
 
     proptest! {
-        // AC-2
+        // AC-2 / AC-6: no input sequence beats the caps.
         #[test]
-        fn max_speed_never_exceeded_per_stance(spec in valid_spec(), start in any_state(), inputs in inputs(), dt in 0.001f32..0.1) {
+        fn max_speed_never_exceeded_per_stance(spec in valid_spec(), (start, g) in any_state(), script in script(), dt in 0.001f32..0.1) {
             let mut s = start;
-            for input in inputs {
-                let next = step(&s, &input, &spec, dt);
-                let speed = ground_speed(&next);
-                // Stance caps, computed independently of `max_ground_speed`.
+            let mut ground = Some(g);
+            for (input, next_ground) in script {
+                // Stance contact and caps, computed independently of `step` / `max_ground_speed`.
+                let standing = s.grounded && ground.is_some_and(|g| s.position.y <= g);
                 let stance_cap = if input.crouch { spec.crouch_speed } else if input.sprint { spec.sprint_speed } else { spec.walk_speed };
+                let next = step(&s, &input, ground, &spec, dt);
+                let speed = ground_speed(&next);
                 prop_assert!(speed <= spec.sprint_speed * (1.0 + 1e-5), "{speed} > sprint {}", spec.sprint_speed);
-                if s.grounded {
+                if standing {
                     prop_assert!(speed <= stance_cap * (1.0 + 1e-5), "{speed} > stance cap {stance_cap} for {input:?}");
                 }
-                prop_assert!(next.position.y >= 0.0, "sank below the floor: {next:?}");
                 s = next;
+                ground = next_ground;
             }
         }
 
-        // AC-5
+        // AC-4 / AC-6: whatever the inputs, a player never ends below the reported ground and never gains
+        // upward speed without ground contact.
         #[test]
-        fn step_is_deterministic(spec in valid_spec(), start in any_state(), inputs in inputs()) {
-            // Debug formatting of f32 round-trips exactly (and keeps -0.0), so equal strings mean equal bits.
-            let trace = |mut s: MoveState| -> Vec<String> {
-                inputs.iter().map(|i| { s = step(&s, i, &spec, DT); format!("{s:?}") }).collect()
-            };
-            prop_assert_eq!(trace(start), trace(start));
-        }
-
-        // AC-6
-        #[test]
-        fn step_output_passes_validation(spec in valid_spec(), start in any_state(), inputs in inputs(), dt in 0.001f32..0.1) {
+        fn never_below_ground_and_no_jump_without_contact(spec in valid_spec(), (start, g) in any_state(), script in script(), dt in 0.001f32..0.1) {
             let mut s = start;
-            for input in inputs {
-                let next = step(&s, &input, &spec, dt);
-                prop_assert_eq!(validate_move(&s, &next, dt, &spec, TOL), Ok(()), "{:?} -> {:?} via {:?}", s, next, input);
+            let mut ground = Some(g);
+            for (input, next_ground) in script {
+                let standing = s.grounded && ground.is_some_and(|g| s.position.y <= g);
+                let next = step(&s, &input, ground, &spec, dt);
+                if let Some(g) = ground {
+                    prop_assert!(next.position.y >= g, "below ground {g}: {next:?}");
+                }
+                if !standing {
+                    prop_assert!(next.velocity.y <= s.velocity.y.max(0.0), "air jump: {s:?} -> {next:?}");
+                }
+                prop_assert!(next.velocity.y <= spec.jump_speed);
+                prop_assert!(!next.grounded || ground == Some(next.position.y), "grounded off the ground: {next:?}");
                 s = next;
+                ground = next_ground;
             }
-        }
-
-        // AC-6
-        #[test]
-        fn teleport_is_rejected(spec in valid_spec(), prev in any_state(), input in any_input(), angle in 0.0f32..std::f32::consts::TAU, extra in 0.01f32..1000.0) {
-            let next = step(&prev, &input, &spec, DT);
-            let reach = spec.sprint_speed * DT + TOL;
-            let mut sideways = next;
-            sideways.position = prev.position + Vec3::new(angle.cos(), 0.0, angle.sin()) * (reach + extra);
-            sideways.position.y = next.position.y;
-            prop_assert_eq!(validate_move(&prev, &sideways, DT, &spec, TOL), Err(MoveRejection::TooFast));
-            let mut upward = next;
-            upward.position.y = prev.position.y + spec.jump_speed * DT + TOL + extra;
-            prop_assert_eq!(validate_move(&prev, &upward, DT, &spec, TOL), Err(MoveRejection::TooHigh));
         }
 
         // AC-5 / AC-6
         #[test]
         fn non_finite_input_never_panics(
-            prev in any_state(),
+            (prev, _) in any_state(),
             x in proptest::num::f32::ANY,
             z in proptest::num::f32::ANY,
             flags in any::<[bool; 3]>(),
+            ground in proptest::option::of(proptest::num::f32::ANY),
             dt in proptest::num::f32::ANY,
-            junk in proptest::num::f32::ANY,
         ) {
             let s = spec();
             let input = MoveInput { wish: [x, z], sprint: flags[0], crouch: flags[1], jump: flags[2] };
-            let next = step(&prev, &input, &s, dt);
-            if dt.is_finite() && dt > 0.0 && dt <= 1.0 {
-                prop_assert!(next.position.is_finite() && next.velocity.is_finite(), "{next:?}");
-                prop_assert_eq!(validate_move(&prev, &next, dt, &s, TOL), Ok(()));
-            } else if !(dt.is_finite() && dt > 0.0) {
+            let next = step(&prev, &input, ground, &s, dt);
+            if !(dt.is_finite() && dt > 0.0) {
                 prop_assert_eq!(next, prev);
-            }
-            let mut forged = next;
-            forged.position.x = junk;
-            forged.velocity.y = junk;
-            let verdict = validate_move(&prev, &forged, dt, &s, TOL);
-            if !junk.is_finite() {
-                prop_assert!(verdict.is_err());
+            } else if dt <= 1.0 && ground.is_none_or(|g| g.abs() < 1e6) {
+                prop_assert!(next.position.is_finite() && next.velocity.is_finite(), "{next:?}");
+                prop_assert!(ground_speed(&next) <= s.sprint_speed * (1.0 + 1e-5));
             }
         }
     }

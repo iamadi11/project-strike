@@ -4,13 +4,11 @@
 //! compensation (rewinding hitboxes to the shooter's view tick) live in strike-game / strike-net. World
 //! geometry occlusion is the engine's job too. Damage is `WeaponSpec::damage_at(hit.distance)`.
 
-use crate::Vec3;
+use crate::{PlayerId, Vec3};
 
-/// Owner of a hitbox (a player or bot). The shooter's own hitboxes are never hit.
-pub type PlayerId = u32;
-
-/// Body region of a hitbox, for zone damage multipliers later.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// Body region of a hitbox, for zone damage multipliers later. Declaration order is the tie-break priority
+/// when a ray enters two hitboxes at the same distance: Head, then Body, then Limb.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Zone {
     Head,
     Body,
@@ -50,14 +48,18 @@ pub struct Hit {
     pub distance: f32,
     pub zone: Zone,
     pub owner: PlayerId,
+    /// Index of the hit hitbox in the slice passed to [`raycast`].
+    pub index: usize,
 }
 
-/// Casts a ray from `origin` along `direction` (any non-zero length) up to `max_range` metres (inclusive)
-/// and returns the nearest hit, skipping hitboxes owned by `shooter`. Ties go to the earlier hitbox in the
-/// slice, so the result is deterministic.
+/// Casts a ray from `origin` along `direction` up to `max_range` metres (inclusive) and returns the nearest
+/// hit, skipping hitboxes owned by `shooter`. Equal distances (e.g. a muzzle inside overlapping head and
+/// body, both at 0) go to the higher-priority [`Zone`], then to the earlier hitbox in the slice, so the
+/// result is deterministic.
 ///
-/// Fails closed: a non-finite or zero-length ray, or a non-finite / negative range, hits nothing. Corrupt
-/// hitboxes (non-finite, radius <= 0) are skipped.
+/// Fails closed: a ray that is non-finite, zero-length, or whose squared length over- or underflows f32
+/// (components beyond about 1e19 or all below about 1e-19), or a non-finite / negative range, hits nothing.
+/// Corrupt hitboxes (non-finite, radius <= 0, or radius² not finite) are skipped.
 ///
 /// ponytail: linear scan over every hitbox — fine for 8 players x a handful of boxes. Add a broad phase
 /// (bounding sphere per player) if hitbox counts grow.
@@ -79,15 +81,20 @@ pub fn raycast(
     }
     let dir = direction * (1.0 / len);
     let mut best: Option<Hit> = None;
-    for hitbox in hitboxes.iter().filter(|h| h.owner != shooter) {
+    for (index, hitbox) in hitboxes.iter().enumerate() {
+        if hitbox.owner == shooter {
+            continue;
+        }
         let Some(t) = entry_distance(origin, dir, hitbox) else {
             continue;
         };
-        if t <= max_range && best.is_none_or(|b| t < b.distance) {
+        let better = |b: Hit| t < b.distance || (t == b.distance && hitbox.zone < b.zone);
+        if t <= max_range && best.is_none_or(better) {
             best = Some(Hit {
                 distance: t,
                 zone: hitbox.zone,
                 owner: hitbox.owner,
+                index,
             });
         }
     }
@@ -97,7 +104,8 @@ pub fn raycast(
 /// Distance along the unit ray `dir` at which it enters `hitbox`, if it does.
 fn entry_distance(origin: Vec3, dir: Vec3, hitbox: &Hitbox) -> Option<f32> {
     let (a, r) = (hitbox.a, hitbox.radius);
-    if !(a.is_finite() && hitbox.b.is_finite() && r.is_finite() && r > 0.0) {
+    // A radius whose square overflows (e.g. 2e19) would make every ray start "inside": skip it.
+    if !(a.is_finite() && hitbox.b.is_finite() && r > 0.0 && (r * r).is_finite()) {
         return None;
     }
     let axis = hitbox.b - a;
@@ -301,10 +309,11 @@ mod tests {
         let torso = Vec3::new(0.0, 1.0, 0.0);
         let hit = shoot(torso, FWD, &boxes).unwrap();
         assert!(close(hit.distance, 9.7) && hit.zone == Zone::Body && hit.owner == 1);
+        assert_eq!(hit.index, 3, "enemy 1's body follows enemy 2's three boxes");
         boxes.reverse();
         let hit = shoot(torso, FWD, &boxes).unwrap();
         assert!(
-            close(hit.distance, 9.7) && hit.owner == 1,
+            close(hit.distance, 9.7) && hit.owner == 1 && hit.index == 2,
             "order-independent"
         );
 
@@ -312,6 +321,30 @@ mod tests {
         assert!(close(head.distance, 9.85) && head.zone == Zone::Head && head.owner == 1);
         let arm = shoot(Vec3::new(0.45, 1.1, 0.0), FWD, &boxes).unwrap();
         assert!(close(arm.distance, 9.92) && arm.zone == Zone::Limb && arm.owner == 1);
+    }
+
+    // AC-7: equal distances resolve by zone priority Head > Body > Limb, then by slice order.
+    #[test]
+    fn equal_distance_ties_prefer_head_then_slice_order() {
+        let at = |owner, zone, z: f32, r| Hitbox::sphere(owner, zone, Vec3::new(0.0, 0.0, z), r);
+        // Muzzle inside overlapping limb, body and head: all at distance 0.
+        let overlapping = [
+            at(1, Zone::Limb, 0.0, 1.0),
+            at(1, Zone::Body, 0.0, 1.0),
+            at(1, Zone::Head, 0.0, 0.5),
+        ];
+        let hit = shoot(Vec3::ZERO, FWD, &overlapping).unwrap();
+        assert_eq!((hit.distance, hit.zone, hit.index), (0.0, Zone::Head, 2));
+        // Identical spheres entered at exactly the same distance.
+        let same = [at(1, Zone::Body, 10.0, 0.5), at(1, Zone::Head, 10.0, 0.5)];
+        let hit = shoot(Vec3::ZERO, FWD, &same).unwrap();
+        assert_eq!((hit.zone, hit.index), (Zone::Head, 1));
+        let same = [at(1, Zone::Limb, 10.0, 0.5), at(1, Zone::Body, 10.0, 0.5)];
+        assert_eq!(shoot(Vec3::ZERO, FWD, &same).unwrap().zone, Zone::Body);
+        // Same zone: the earlier hitbox wins.
+        let twins = [at(4, Zone::Body, 10.0, 0.5), at(5, Zone::Body, 10.0, 0.5)];
+        let hit = shoot(Vec3::ZERO, FWD, &twins).unwrap();
+        assert_eq!((hit.owner, hit.index), (4, 0));
     }
 
     // AC-7
@@ -357,6 +390,9 @@ mod tests {
         let nan = Vec3::new(f32::NAN, 0.0, 1.0);
         assert_eq!(shoot(Vec3::ZERO, nan, &target), None);
         assert_eq!(shoot(Vec3::ZERO, Vec3::ZERO, &target), None);
+        // Squared length over- or underflows f32: documented as a miss (safe), not a false hit.
+        assert_eq!(shoot(Vec3::ZERO, Vec3::new(0.0, 0.0, 1e30), &target), None);
+        assert_eq!(shoot(Vec3::ZERO, Vec3::new(0.0, 0.0, 1e-30), &target), None);
         assert_eq!(
             shoot(Vec3::new(0.0, 0.0, f32::INFINITY), FWD, &target),
             None
@@ -377,6 +413,16 @@ mod tests {
         ];
         let hit = shoot(Vec3::ZERO, FWD, &boxes).unwrap();
         assert!(close(hit.distance, 9.5) && hit.owner == 1);
+    }
+
+    // AC-9: radius 2e19 squares to infinity in f32, which would put every origin "inside". It is skipped.
+    #[test]
+    fn huge_radius_hitbox_is_skipped() {
+        let huge = ball(2, Vec3::new(0.0, 100.0, 0.0), 2e19);
+        assert_eq!(shoot(Vec3::ZERO, FWD, &[huge]), None);
+        let target = ball(1, Vec3::new(0.0, 0.0, 10.0), 0.5);
+        let hit = shoot(Vec3::ZERO, FWD, &[huge, target]).unwrap();
+        assert!(close(hit.distance, 9.5) && hit.owner == 1 && hit.index == 1);
     }
 
     // AC-10: rifle falloff 30 -> 15 between 20 m and 60 m (as in weapon.rs); a 40 m hit is the midpoint.
@@ -460,7 +506,8 @@ mod tests {
             let hit = raycast(origin, dir, 1e4, SHOOTER, &boxes).expect("on-axis spheres must be hit");
             prop_assert!((hit.distance - expected).abs() < 1e-3, "{} vs {expected}", hit.distance);
             // The reported owner/zone belong to a sphere whose entry is the minimum.
-            prop_assert!(spheres.iter().any(|&(s, r, o, z)| (s - r - expected).abs() < 1e-3 && o == hit.owner && z == hit.zone));
+            let (s, r, owner, zone) = spheres[hit.index];
+            prop_assert!((s - r - expected).abs() < 1e-3 && owner == hit.owner && zone == hit.zone, "index {} wrong", hit.index);
             let mut reversed = boxes.clone();
             reversed.reverse();
             let again = raycast(origin, dir, 1e4, SHOOTER, &reversed).unwrap();
@@ -476,9 +523,14 @@ mod tests {
             // Always include an own box that encloses the muzzle.
             with_own.push(Hitbox::sphere(SHOOTER, Zone::Body, origin, 0.5));
             let others: Vec<Hitbox> = boxes.iter().copied().filter(|h| h.owner != SHOOTER).collect();
+            // Indices differ between the two slices, so compare what was hit.
+            let what = |h: Option<Hit>| h.map(|h| (h.distance, h.zone, h.owner));
             let hit = raycast(origin, dir, 100.0, SHOOTER, &with_own);
-            prop_assert_eq!(hit, raycast(origin, dir, 100.0, SHOOTER, &others));
-            prop_assert!(hit.is_none_or(|h| h.owner != SHOOTER));
+            prop_assert_eq!(what(hit), what(raycast(origin, dir, 100.0, SHOOTER, &others)));
+            if let Some(h) = hit {
+                prop_assert_ne!(h.owner, SHOOTER);
+                prop_assert_eq!((with_own[h.index].owner, with_own[h.index].zone), (h.owner, h.zone));
+            }
         }
 
         // AC-9
@@ -492,7 +544,7 @@ mod tests {
             let boxes: Vec<Hitbox> = raw.into_iter().map(|(a, b, r, o)| Hitbox::capsule(o, Zone::Body, a, b, r)).collect();
             if let Some(hit) = raycast(origin, dir, range, 0, &boxes) {
                 prop_assert!(hit.distance.is_finite() && hit.distance >= 0.0 && hit.distance <= range, "{hit:?}");
-                prop_assert!(hit.owner != 0);
+                prop_assert!(hit.owner != 0 && boxes[hit.index].owner == hit.owner);
             }
         }
     }
