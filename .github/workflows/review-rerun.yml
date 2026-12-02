@@ -1,7 +1,9 @@
-# PROTECTED. After a review (e.g. the owner's approval), re-run the PR's original "gates" run so its
-# "gates / pr" check updates in place (and governance.yml re-judges via workflow_run).
-# Deliberately a separate workflow with no job named "gates / pr": a skipped job with that name would satisfy
-# the required check without running anything.
+# PROTECTED. After a review (e.g. the owner's approval), re-judge governance: re-run the PR's latest
+# governance.yml pull_request_target run (~15 s). A re-run keeps the original GITHUB_SHA/GITHUB_REF, i.e. dev's
+# context, so the judge stays dev's code; it re-reads the reviews and posts "gates / governance".
+# The build half ("gates / pr") doesn't depend on approval and is never rebuilt for a review.
+# Separate workflow with no job named "gates / pr" or "gates / governance": a skipped job with a required
+# check's name would count as passing.
 name: review-rerun
 
 on:
@@ -17,10 +19,10 @@ concurrency:
 
 jobs:
   rerun:
-    name: re-run gates after review
+    name: re-judge governance after review
     if: github.event.pull_request.base.ref == 'dev'
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 15
     permissions:
       actions: write
     env:
@@ -28,12 +30,15 @@ jobs:
       GH_REPO: ${{ github.repository }}
       HEAD_SHA: ${{ github.event.pull_request.head.sha }}
     steps:
-      - name: Re-run the PR's original gates run
+      - name: Re-run the PR's governance run
         run: |
-          id=$(gh run list --workflow pr.yml --event pull_request --commit "$HEAD_SHA" --limit 1 \
+          id=$(gh run list --workflow governance.yml --event pull_request_target --commit "$HEAD_SHA" --limit 1 \
                  --json databaseId --jq '.[0].databaseId // empty')
-          if [ -z "$id" ]; then echo "no pull_request run for $HEAD_SHA yet; it will see the review when it runs"; exit 0; fi
-          # Wait if it is still running (it may have read the approvals before this review), then re-run it.
-          gh run watch "$id" --interval 15 > /dev/null 2>&1 || true
+          if [ -z "$id" ]; then
+            echo "::warning::no governance run for $HEAD_SHA (older than 30 days or never ran); push a commit or re-open the PR"
+            exit 0
+          fi
+          # Wait if it is still running (it may have read the reviews before this one), then re-run it.
+          gh run watch "$id" --interval 5 > /dev/null 2>&1 || true
           gh run rerun "$id"
-          echo "re-ran gates run $id for $HEAD_SHA"
+          echo "re-ran governance run $id for $HEAD_SHA"
