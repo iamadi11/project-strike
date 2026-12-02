@@ -12,6 +12,16 @@ inside Claude Code; they never relax anything in `AGENTS.md`.
 2. Read only the docs relevant to the task (table in `AGENTS.md` §11).
 3. If the task maps to a skill in `.claude/skills/`, follow that skill.
 
+### Momentum — never idle
+- While a long build, CI run, nightly or review is in progress, don't wait: start the next independent piece of
+  work (next backlog item, the PR after this one, verification of something pending) — in a separate worktree,
+  e.g. via a subagent, so it can't collide with what's running.
+- Parallel limits still apply (`docs/AI_OPERATIONS.md` §4–5): max 3 runs/open PRs, exclusive crate sets, shared
+  files one at a time, and on an 8 GB machine only one Bevy-heavy build at a time (use one shared
+  `CARGO_TARGET_DIR`; pure-Rust crates are fine in parallel).
+- `./strike backlog N` starts up to N items in parallel; it skips items that already have an open PR.
+- End a session/turn only when nothing useful can proceed without the owner, and say exactly what's pending.
+
 ### Skills (repeatable workflows)
 | Skill | Use for |
 |---|---|

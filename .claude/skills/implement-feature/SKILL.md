@@ -23,6 +23,9 @@ description: Implement new functionality in Project Strike end to end — contra
    output. Fix blocker/major findings; note the rest in Risks.
 10. **Ship the PR:** push, update the PR body with the filled report, mark ready, `gh pr merge --auto --squash`.
     CI failure → `repair-failure`.
+11. **Don't wait for CI.** While builds or CI run (steps 6–10), keep working: extra tests, docs, the next slice of
+    this item, or — in interactive sessions — the next independent backlog item in a separate worktree
+    (CLAUDE.md "Momentum"). A headless `./strike` run ends once its PR is open with auto-merge.
 
 ## Definition of done
 All ACs implemented and tested; `./strike verify pr` verdict pass locally (or every non-pass explained as
