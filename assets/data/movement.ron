@@ -1,0 +1,21 @@
+// Gameplay data: player movement. Schema: strike_data::parse_movement (crates/strike-data/src/lib.rs).
+// Units: speeds m/s, accelerations m/s². Changing any value is a balance change (AGENTS.md invariant 11)
+// and changes the gameplay data hash, so hosts and clients on different data cannot play together.
+(
+    data_version: 1,
+    movement: [
+        (
+            // PROVISIONAL: the strike-sim movement test values, until Spike A tunes movement feel.
+            id: "default",
+            spec: (
+                walk_speed: 4.5,
+                sprint_speed: 6.5,
+                crouch_speed: 2.0,
+                ground_accel: 30.0,
+                ground_decel: 20.0,
+                gravity: 9.81,
+                jump_speed: 5.0,
+            ),
+        ),
+    ],
+)

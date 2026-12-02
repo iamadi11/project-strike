@@ -1,0 +1,151 @@
+# Feature contract — data-driven gameplay values (weapons + movement) in strike-data.
+feature: gameplay-data
+title: RON gameplay data for weapons and movement, validated, versioned and hashed
+milestone: M1
+status: in_progress                 # done once reviewed and merged
+owner_request: >-
+  Data-driven gameplay values in crates/strike-data: RON files under assets/data/ (weapons.ron with the M0
+  example rifle, movement.ron with one provisional default spec), parsed with serde into strike-sim's
+  WeaponSpec / MovementSpec, validated with their validate(), unknown fields and duplicate ids rejected, errors
+  with file/id context, a DATA_VERSION check, and data_hash() = a stable std-only hash over all gameplay data
+  files for the join-handshake compatibility check (ARCHITECTURE.md §6, §8; AGENTS.md invariants 6 and 7).
+
+requirements:
+  # Terms: "file" = (path relative to assets/data/, '/'-separated, e.g. "weapons.ron"; UTF-8 RON text).
+  # Every error carries the file path; per-entry errors also carry the entry id.
+  behaviour:
+    - id: AC-1
+      given: the committed assets/data/weapons.ron
+      when: parse_weapons("weapons.ron", text)
+      then: >-
+        Ok with exactly one weapon, id "tern_ar", whose WeaponSpec is the M0 example rifle from weapon.rs tests:
+        600 rpm, 30 base damage, falloff 20-60 m, min damage fraction 0.5. It passes WeaponSpec::validate.
+    - id: AC-2
+      given: the committed assets/data/movement.ron
+      when: parse_movement("movement.ron", text)
+      then: >-
+        Ok with exactly one spec, id "default", equal to the provisional Spike A values (walk 4.5, sprint 6.5,
+        crouch 2.0 m/s; accel 30, decel 20, gravity 9.81 m/s^2; jump 5.0 m/s) and passing MovementSpec::validate.
+    - id: AC-3
+      given: a file whose top level, an entry or an entry's spec contains a field the schema does not define
+      when: parse_*
+      then: Err UnknownField { file, field } — never silently ignored
+    - id: AC-4
+      given: two entries in one file with the same id
+      when: parse_*
+      then: Err DuplicateId { file, id }
+    - id: AC-5
+      given: an entry whose spec fails strike-sim's validate()
+      when: parse_*
+      then: Err InvalidWeapon { file, id, error } / InvalidMovement { file, id, error } with the sim's own error value
+    - id: AC-6
+      given: a file whose data_version is not strike_data::DATA_VERSION (older or newer)
+      when: parse_*
+      then: >-
+        Err UnsupportedVersion { file, found, expected }, checked BEFORE the rest of the schema, so a file from
+        another schema version is reported as a version problem, not as unknown/missing fields (invariant 6)
+    - id: AC-7
+      given: text that is not valid RON, has a wrong type, misses a field (data_version included), or repeats a field
+      when: parse_*
+      then: Err Malformed { file, message } with ron's line:column position in the message; no panic for any input
+    - id: AC-8
+      given: an entry id that is empty or contains anything but a-z 0-9 _
+      when: parse_*
+      then: Err InvalidId { file, id }
+    - id: AC-9
+      given: any valid entry
+      when: serialised back to RON with ron and parsed again
+      then: the same value (round trip)
+    - id: AC-10
+      given: a set of (path, bytes) files
+      when: data_hash(files)
+      then: >-
+        FNV-1a 64 over the files sorted by (path, bytes), each fed as u64-LE path length, path bytes, u64-LE
+        content length, content bytes. Same files in any order -> same hash; changing, adding or removing any byte
+        of any path or content -> different hash. The value for the committed assets/data files is pinned in a
+        test. For compatibility checks only (accidental mismatch), NOT security: it is trivially forgeable.
+    - id: AC-11
+      given: the assets/data directory
+      when: the test suite runs
+      then: every file in it is parsed by a test and included in the pinned data_hash, so a new data file cannot
+        silently escape validation or the hash
+  platforms: [android, ios, pc-host, headless-server]
+  offline_behaviour: Pure parsing/hashing of bundled files; no IO in the API, no network.
+  multiplayer_behaviour: >-
+    The host advertises data_hash(assets/data/**); a joining client with a different hash is rejected by the
+    join handshake (DataVersionMismatch, join-handshake contract AC-4). Data never changes per device (invariant 3).
+  non_goals:
+    - hot reload of data files
+    - content packs / manifests / downloadable data
+    - bots, modes, maps or progression data
+    - balance tuning (values are the M0 example rifle and provisional Spike A movement)
+    - reading files from disk / Bevy asset loading (strike-game's job; the API takes text and bytes)
+    - wiring data_hash into the handshake or into strike-game
+
+architecture:
+  owning_module: crates/strike-data
+  touches_modules: []
+  shared_files: [Cargo.toml, Cargo.lock, docs/DEPENDENCIES.md]
+  new_dependencies: [serde 1.0.229 (derive), ron 0.12.3]   # both already in Cargo.lock via Bevy
+  interfaces_changed: [strike_data (new public API)]
+  protocol_version_bump: false
+  save_schema_bump: false
+
+quality:
+  tests:
+    unit:
+      - strike_data::tests::ac1_committed_weapons_file_is_the_m0_rifle — AC-1
+      - strike_data::tests::ac2_committed_movement_file_is_the_provisional_default — AC-2
+      - strike_data::tests::ac3_unknown_fields_are_rejected_at_every_level — AC-3
+      - strike_data::tests::ac4_duplicate_ids_are_rejected — AC-4
+      - strike_data::tests::ac5_specs_failing_sim_validation_are_rejected — AC-5
+      - strike_data::tests::ac6_other_data_versions_are_rejected_before_schema — AC-6
+      - strike_data::tests::ac7_malformed_text_is_rejected_with_position — AC-7
+      - strike_data::tests::ac8_bad_ids_are_rejected — AC-8
+      - strike_data::tests::ac9_committed_files_round_trip — AC-9
+      - strike_data::tests::ac10_data_hash_is_pinned_for_committed_files — AC-10
+      - strike_data::tests::ac10_data_hash_matches_fnv1a_reference_vectors — AC-10
+      - strike_data::tests::ac10_data_hash_separates_path_and_content — AC-10
+      - strike_data::tests::ac11_every_data_file_is_covered — AC-11
+      - strike_data::tests::errors_name_file_and_id — error context (file + id in Display)
+      - "proptests: weapon_round_trip / movement_round_trip (AC-9), parse_never_panics (AC-7),
+        data_hash_ignores_order (AC-10), data_hash_changes_on_any_byte_flip (AC-10)"
+    integration: []
+    lab_scenarios: []
+  performance_budget:
+    - metric: n/a
+      expectation: parsed once at startup; a few hundred bytes of RON
+  gameplay_parity_impact: none                              # values are identical to the M0 test rifle
+  security:
+    - data files are bundled, not user input; still, malformed input yields an error, never a panic (proptest)
+    - data_hash is a compatibility checksum, not a MAC; content integrity for downloads is strike-content's job
+
+compatibility:
+  protocol_version: unchanged
+  content_version: "gameplay data DATA_VERSION = 1 (first schema)"
+  minimum_device_tier: Low
+
+observability:
+  logs: []
+  metrics: []
+  failure_signals: [join rejections for gameplay-data mismatch between builds that should match]
+
+release:
+  feature_flag: none
+  rollout_notes: Library only; nothing consumes it yet.
+
+decisions:
+  spec_mapping: >-
+    The RON entry nests the sim spec under `spec:` and is deserialised with serde's remote derive for
+    strike_sim::WeaponSpec / MovementSpec, so strike-sim stays serde-free and a field added to or renamed in a
+    sim spec is a compile error in strike-data, not a silently defaulted value.
+  version_first: >-
+    data_version is read with a lenient header pass before the strict pass, so files from a future schema fail
+    with UnsupportedVersion instead of a confusing UnknownField.
+  hash: >-
+    FNV-1a 64 (std-only, specified, stable across platforms and Rust versions, unlike std's DefaultHasher).
+    Bytes are hashed as committed; .gitattributes forces LF so checkouts agree. Length prefixes make
+    path/content boundaries unambiguous. Collisions are only a concern against accidents, which 64 bits covers.
+  provisional_values: >-
+    Movement values equal the strike-sim movement test spec and are provisional until Spike A tunes feel.
+    Changing them later is a balance change (invariant 11) and changes data_hash.
