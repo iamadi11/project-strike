@@ -12,7 +12,7 @@
     "cold_start_to_home_s":          { "direction": "max", "value": 8.0,  "unit": "s",   "source": "mainstream device" },
     "home_to_match_s":               { "direction": "max", "value": 22.0, "unit": "s",   "source": "with cold start <= 30 s total" },
     "lan_discovery_s_p95":           { "direction": "max", "value": 3.0,  "unit": "s",   "source": "supported networks" },
-    "unit_test_count":               { "direction": "min", "value": 9,    "unit": "tests", "source": "auto-raised as tests are added" },
+    "unit_test_count":               { "direction": "min", "value": 26,    "unit": "tests", "source": "auto-raised as tests are added" },
     "integration_test_count":        { "direction": "min", "value": 0,    "unit": "tests", "source": "auto-raised as tests are added" },
     "line_coverage_sim_pct":         { "direction": "min", "value": null, "unit": "%",   "source": "set at M2; strike-sim crate only (cargo-llvm-cov)" },
     "crash_free_sessions_pct":       { "direction": "min", "value": 99.5, "unit": "%",   "source": "rollout halt threshold" },
