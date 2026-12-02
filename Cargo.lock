@@ -7089,6 +7089,9 @@ dependencies = [
 [[package]]
 name = "strike-input"
 version = "0.1.0"
+dependencies = [
+ "proptest",
+]
 
 [[package]]
 name = "strike-lab"
