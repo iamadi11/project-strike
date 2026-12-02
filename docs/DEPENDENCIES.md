@@ -13,7 +13,7 @@ engine-trio compatibility evidence.
 | bevy | =0.20.1 | MIT OR Apache-2.0 | strike-game, strike-client, apps/desktop, apps/mobile | Engine (ADR-0001) | bootstrap/m0 |
 | lightyear | =0.31.0 (`std` only for now) | MIT OR Apache-2.0 | strike-net | Networking (ADR-0003); linked at M0 to prove it resolves with Bevy 0.20.1 | bootstrap/m0 |
 | avian3d | =0.8.0 (`3d`, `parry-f32`) | MIT OR Apache-2.0 | strike-game | Physics; linked at M0 to prove it resolves with Bevy 0.20.1 | bootstrap/m0 |
-| proptest | 1 (1.12.0 locked) | MIT OR Apache-2.0 | strike-sim (dev) | Property tests | bootstrap/m0 |
+| proptest | 1 (1.12.0 locked) | MIT OR Apache-2.0 | strike-sim, strike-proto (dev) | Property tests | bootstrap/m0 |
 
 ## Planned (versions checked at M0, added to `[workspace.dependencies]` when first used)
 
