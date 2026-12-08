@@ -19,7 +19,7 @@ Status and evidence: `reports/milestones/M0.md`. All M0 items done; bump to M1 a
 - [ ] M1-2 Spike A: kinematic controller, FP/TP camera, touch + gyro aim, hitscan rifle, 8 animated dummies; on-device perf (ADR-0001 criteria)
 - [ ] M1-3 Spike B: lightyear listen-server on phone, mDNS + broadcast + manual IP/QR, 4 mixed devices, hotspot test (ADR-0003 criteria)
 - [ ] M1-4 Spike C: headless server + PC host + phone host run the same seeded match; server event logs compared
-- [ ] M1-5 StrikeTestLab skeleton: N loopback clients, impairment layer, JSON reports
+- [x] M1-5 StrikeTestLab skeleton: N loopback clients, impairment layer, JSON reports (PR #20)
   - [ ] M1-5a Wire `just lab <suite>` to `cargo run -p strike-lab --bin lab` (the `Justfile` is a protected
         path, so this needs an owner-approved PR of its own). Until then the G3/G4 `just lab` gates still
         exit 78 and the harness is reachable only through `cargo run` and its own tests.
@@ -64,3 +64,14 @@ Status and evidence: `reports/milestones/M0.md`. All M0 items done; bump to M1 a
 
 ## M7 — Launch
 - [ ] M7-1 Signing + store upload in `release.yml`; staged rollout monitor + auto-halt; kill switches
+
+## Tooling / maintenance (each needs an owner-approved PR — protected paths)
+- [ ] T-1 `strike:60`: the inline `python3 -c` f-string uses escaped double quotes, so `./strike status` ends in
+      `SyntaxError` whenever `reports/gates/*.json` exists. Fix is to use single quotes for the subscripts
+      (`{r['tier']}`). See `reports/maintenance/2026-12-08.md` §3.1.
+- [ ] T-2 `governance` workflow fails at startup on `pull_request_target`
+      (run 48154956504, `startup_failure`), so it produces no verdict. Cause is only visible in the Actions UI.
+      See `reports/maintenance/2026-12-08.md` §3.2.
+- [ ] T-3 `tools/ci/run_gates.py`: include the tail of a failing gate's output in the Markdown summary and in the
+      nightly-red issue comment, so a red nightly is actionable without reproducing it locally.
+      See `reports/maintenance/2026-12-08.md` §3.3.

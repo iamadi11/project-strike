@@ -16,7 +16,7 @@ engine-trio compatibility evidence.
 | proptest | 1 (1.12.0 locked) | MIT OR Apache-2.0 | strike-sim, strike-proto, strike-data, strike-lab (dev) | Property tests | bootstrap/m0 |
 | serde | 1.0.229 (`derive`; 1.0.229 locked) | MIT OR Apache-2.0 | strike-data, strike-lab | Typed deserialisation of gameplay data (remote derive onto strike-sim specs) and of StrikeTestLab scenarios/reports. Already in the tree via Bevy: no new crates | feat/gameplay-data |
 | ron | 0.12.3 (0.12.3 locked) | MIT OR Apache-2.0 | strike-data, strike-lab | RON parser for `assets/data/*.ron` (ARCHITECTURE.md §6) and for StrikeTestLab scenarios. Same version Bevy 0.20.1 already locks: no duplicate | feat/gameplay-data |
-| serde_json | 1.0.154 (1.0.154 locked) | MIT OR Apache-2.0 | strike-lab | StrikeTestLab JSON run reports (docs/TESTING.md §2). Already in the tree via Bevy: no new crates | feat/striketestlab-skeleton |
+| serde_json | 1.0.157 (1.0.157 locked) | MIT OR Apache-2.0 | strike-lab | StrikeTestLab JSON run reports (docs/TESTING.md §2). Already in the tree via Bevy: no new crates | feat/striketestlab-skeleton |
 
 ## Planned (versions checked at M0, added to `[workspace.dependencies]` when first used)
 
