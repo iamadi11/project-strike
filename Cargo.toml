@@ -21,7 +21,7 @@ avian3d = { version = "=0.8.0", default-features = false }
 serde = { version = "1.0.229", features = ["derive"] }
 ron = "0.12.3"
 # reports (strike-lab); also already locked via Bevy, so no new crates in the tree
-serde_json = "1.0.154"
+serde_json = "1.0.157"
 # Planned for M1+ (lightyear_avian3d =0.31.0, mdns-sd 0.22, rand_chacha 0.10, glam 0.33): added here only
 # when first used — Cargo warns on unused workspace deps.
 # Versions verified in docs/DEPENDENCIES.md.

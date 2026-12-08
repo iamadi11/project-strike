@@ -19,7 +19,8 @@ Status and evidence: `reports/milestones/M0.md`. All M0 items done; bump to M1 a
 - [ ] M1-2 Spike A: kinematic controller, FP/TP camera, touch + gyro aim, hitscan rifle, 8 animated dummies; on-device perf (ADR-0001 criteria)
 - [ ] M1-3 Spike B: lightyear listen-server on phone, mDNS + broadcast + manual IP/QR, 4 mixed devices, hotspot test (ADR-0003 criteria)
 - [ ] M1-4 Spike C: headless server + PC host + phone host run the same seeded match; server event logs compared
-- [ ] M1-5 StrikeTestLab skeleton: N loopback clients, impairment layer, JSON reports
+- [ ] M1-5 StrikeTestLab skeleton: N loopback clients, impairment layer, JSON reports — crate landed in PR #20;
+      open until M1-5a wires `just lab` and the G3/G4 gates stop exiting 78
   - [ ] M1-5a Wire `just lab <suite>` to `cargo run -p strike-lab --bin lab` (the `Justfile` is a protected
         path, so this needs an owner-approved PR of its own). Until then the G3/G4 `just lab` gates still
         exit 78 and the harness is reachable only through `cargo run` and its own tests.
@@ -64,3 +65,16 @@ Status and evidence: `reports/milestones/M0.md`. All M0 items done; bump to M1 a
 
 ## M7 — Launch
 - [ ] M7-1 Signing + store upload in `release.yml`; staged rollout monitor + auto-halt; kill switches
+
+## Tooling / maintenance (each needs an owner-approved PR — protected paths)
+- [ ] T-1 `strike:60`: the inline `python3 -c` f-string uses escaped double quotes, so `./strike status` ends in
+      `SyntaxError` whenever `reports/gates/*.json` exists. Fix is to use single quotes for the subscripts
+      (`{r['tier']}`). See `reports/maintenance/2026-12-08.md` §3.1.
+- [ ] T-2 `governance` produced no verdict once on `pull_request_target` (run 48154956504, `startup_failure`,
+      no job started). One occurrence out of the last 30 runs and probably GitHub-side; PR #20's required
+      `gates / governance` status still came from the `workflow_run` run. Low priority, but "unknown ≠ passed".
+      See `reports/maintenance/2026-12-08.md` §3.2.
+- [ ] T-3 `tools/ci/run_gates.py` archives each gate's full log (`reports/gates/logs/<tier>-<sha>/<gate>.log`,
+      uploaded with the nightly artifact) but surfaces none of it: include the tail of a failing gate's log in the
+      Markdown summary and in the nightly-red issue comment, so triage does not start with an artifact download.
+      See `reports/maintenance/2026-12-08.md` §3.3.

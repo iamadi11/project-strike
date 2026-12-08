@@ -2,7 +2,7 @@
 
 Every third-party crate, tool and GitHub Action must be listed before use, with a free license (ADR-0012).
 `cargo deny check` enforces licenses/advisories for crates; Claude keeps this table in sync (G5.dependencies).
-Versions verified 2026-12-01 against crates.io (`https://crates.io/api/v1/crates/<name>`); see ADR-0001 for the
+Versions verified 2026-12-01 against crates.io (serde_json re-verified 2026-12-08) (`https://crates.io/api/v1/crates/<name>`); see ADR-0001 for the
 engine-trio compatibility evidence.
 
 ## Rust crates (direct dependencies)
@@ -16,7 +16,7 @@ engine-trio compatibility evidence.
 | proptest | 1 (1.12.0 locked) | MIT OR Apache-2.0 | strike-sim, strike-proto, strike-data, strike-lab (dev) | Property tests | bootstrap/m0 |
 | serde | 1.0.229 (`derive`; 1.0.229 locked) | MIT OR Apache-2.0 | strike-data, strike-lab | Typed deserialisation of gameplay data (remote derive onto strike-sim specs) and of StrikeTestLab scenarios/reports. Already in the tree via Bevy: no new crates | feat/gameplay-data |
 | ron | 0.12.3 (0.12.3 locked) | MIT OR Apache-2.0 | strike-data, strike-lab | RON parser for `assets/data/*.ron` (ARCHITECTURE.md §6) and for StrikeTestLab scenarios. Same version Bevy 0.20.1 already locks: no duplicate | feat/gameplay-data |
-| serde_json | 1.0.154 (1.0.154 locked) | MIT OR Apache-2.0 | strike-lab | StrikeTestLab JSON run reports (docs/TESTING.md §2). Already in the tree via Bevy: no new crates | feat/striketestlab-skeleton |
+| serde_json | 1.0.157 (1.0.157 locked) | MIT OR Apache-2.0 | strike-lab | StrikeTestLab JSON run reports (docs/TESTING.md §2). Already in the tree via Bevy: no new crates. **1.0.157 is a security floor — do not lower:** RUSTSEC-2026-0649/0650 are patched in `>= 1.0.157` and RUSTSEC-2026-0659 in `>= 1.0.156` (see `reports/maintenance/2026-12-08.md` §1) | feat/striketestlab-skeleton; floor raised claude/fix-deny-advisories |
 
 ## Planned (versions checked at M0, added to `[workspace.dependencies]` when first used)
 
@@ -30,8 +30,10 @@ engine-trio compatibility evidence.
 | glam | 0.33 | MIT OR Apache-2.0 | strike-sim | Math; same major as bevy_math 0.20 |
 | insta / criterion | latest (dev) | Apache-2.0 / MIT OR Apache-2.0 | tests | Snapshots / benches |
 
-Transitive crates are covered by `cargo deny check` (licenses ok on 2026-12-01; two transitive "unmaintained"
+Transitive crates are covered by `cargo deny check` (licenses ok on 2026-12-08; two transitive "unmaintained"
 notices — chrono via lightyear_core, ttf-parser via winit — are out of our control; see `deny.toml`).
+Transitive pins changed for advisories are recorded in the maintenance report that changed them, not here:
+`pin-project-lite 0.2.18 → 0.2.19` (yanked upstream) in `reports/maintenance/2026-12-08.md` §1.
 
 ## Tools (developer machine / CI, not shipped)
 
