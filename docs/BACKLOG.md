@@ -19,6 +19,8 @@ Status and evidence: `reports/milestones/M0.md`. All M0 items done; bump to M1 a
 - [ ] M1-2 Spike A: kinematic controller, FP/TP camera, touch + gyro aim, hitscan rifle, 8 animated dummies; on-device perf (ADR-0001 criteria)
 - [ ] M1-3 Spike B: lightyear listen-server on phone, mDNS + broadcast + manual IP/QR, 4 mixed devices, hotspot test (ADR-0003 criteria)
 - [ ] M1-4 Spike C: headless server + PC host + phone host run the same seeded match; server event logs compared
+      — contract `docs/contracts/seeded-match-parity.yaml`; what "identical" means is ADR-0015, which is
+      **not yet in the repository** (`docs/adr/**` is protected, so it needs an owner-approved PR of its own)
 - [ ] M1-5 StrikeTestLab skeleton: N loopback clients, impairment layer, JSON reports — crate landed in PR #20;
       open until M1-5a wires `just lab` and the G3/G4 gates stop exiting 78
   - [ ] M1-5a Wire `just lab <suite>` to `cargo run -p strike-lab --bin lab` (the `Justfile` is a protected

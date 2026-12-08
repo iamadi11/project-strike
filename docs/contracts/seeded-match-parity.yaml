@@ -1,0 +1,371 @@
+# Feature contract — Spike C: seeded match parity across hosts (BACKLOG M1-4).
+# Decision record for what "identical server event log" means: ADR-0015 "Server event log and determinism
+# scope", whose levels P0/P1/P2 this contract's acceptance criteria are written in terms of.
+#
+# ADR-0015 is NOT YET IN THE REPOSITORY. `docs/adr/**` is a protected path and this session could not commit
+# it (see the PR that introduced this contract). Until an owner-approved PR lands it, this contract stays
+# `status: draft` and the P-levels below are a proposal, not an accepted decision.
+feature: seeded-match-parity
+title: Canonical server event log, engine-free match driver, and three-host seeded-replay parity
+milestone: M1
+status: draft                        # draft until PR 1 of the stack opens; see `delivery` below
+owner_request: "M1-4 Spike C: headless server + PC host + phone host run the same seeded match; server event
+  logs compared"
+
+requirements:
+  behaviour:
+    - id: AC-1
+      given: the decision-log container and the input-recording format in strike-sim
+      when: an artifact is encoded or decoded
+      then: both carry a versioned header — 8-byte magic, schema version, `strike_sim::SIM_VERSION`,
+            `strike_proto::PROTOCOL_VERSION`, the gameplay data hash (`strike_data::bundled_hash()`), `TICK_HZ`,
+            seed, input-recording digest, stream kind, the player roster in ascending `PlayerId`, and a
+            length-prefixed scenario name of 1..=64 of [a-z0-9_-] — and a footer with record count, rng draw
+            count and an FNV-1a-64 digest over everything before it; every field is a fixed-width
+            little-endian integer, a bool or a length-prefixed byte string, and the decision stream contains
+            no floating-point field at all; and decoding fails with a named error, never a guess or a panic,
+            on a bad magic, an unknown schema version, a truncated body, an unknown record kind, a record
+            count mismatch, a digest mismatch, a roster that is unsorted or has duplicates, a non-canonical
+            scenario name, or a length prefix that exceeds the remaining input (AGENTS.md invariant 6)
+    - id: AC-2
+      given: the same input recording and the same build on the same platform
+      when: the match driver replays it twice, in one process and in two processes
+      then: >-
+            the two decision logs are byte-identical and their digests are equal; and the digest changes when
+            any of seed, recording bytes, gameplay data hash, `SIM_VERSION` or `PROTOCOL_VERSION` changes.
+            (Scope — same build and platform: this is ADR-0015 level P0+P1 on one host, the same scope as
+            AC-2 of docs/contracts/striketestlab-skeleton.yaml. Cross-host identity is AC-5.)
+    - id: AC-3
+      given: the sources of crates/strike-sim
+      when: the crate's own test scans every non-`#[cfg(test)]` line of the decision path
+      then: >-
+            it finds no `sin cos tan asin acos atan atan2 exp exp2 ln log log2 log10 powf powi hypot cbrt
+            mul_add` call, no `HashMap`/`HashSet`/`DefaultHasher`/`RandomState`, no `SystemTime`/`Instant`,
+            no `std::fs`/`std::net`/`std::env`, and no `f32::EPSILON`-style ad-hoc tolerance in a decision;
+            and the crate's dependency list is empty or a subset of {glam, serde, rand_chacha}
+            (tools/ci/check_boundaries.py).
+            (Honest scope: a source scan is a blunt instrument. It cannot see a transcendental reached through
+            a dependency's generic code — `glam` in particular — nor one introduced by a future `std`
+            implementation change. It is a tripwire for the common case plus a written reason, not a proof;
+            AC-6's measurement is what would catch the rest.)
+    - id: AC-4
+      given: a recorded input stream containing hostile and malformed records — a claimed position, an intent
+             stamped in the server's future, one further behind than the accept window, a duplicate, a replay
+             of an older intent, a non-finite and an oversized wish vector, and a shot while the fire gate is
+             closed
+      when: any host replays it
+      then: every one is rejected; each rejection is itself a record in the decision log carrying its reason
+            code; no rejected input changes simulation state; a hostile tick stamp does not make later honest
+            intents look stale; and the rejection sequence is byte-identical on every host because it is
+            decided from integers alone (ADR-0015 level P0; AGENTS.md invariant 2)
+    - id: AC-5
+      given: the same input recording and the same source revision built for each host
+      when: the match is replayed on each of
+            (a) the engine-free reference runner (`strike-lab`, no Bevy),
+            (b) `strike-server` headless on x86-64 Linux,
+            (c) `strike-desktop` PC host on the owner's machine,
+            (d) `strike-mobile` on a physical Android arm64 device,
+            (e) `strike-mobile` on a physical iOS arm64 device
+      then: >-
+            every pair of decision logs is byte-identical (equal digests) and the comparison report names the
+            hosts, their targets and their digests.
+            (Honest scope: legs (a) and (b) are verified in CI and on any x86-64 Linux dev machine. Legs
+            (c)(d)(e) need hardware no agent in this project has — no display, no Android device, no iOS
+            device, no Xcode — so the owner runs them with the commands in `docs/TESTING.md` and attaches the
+            pulled artifacts to `reports/spikes/M1-4-seeded-match-parity.md`. A leg without its artifact is
+            recorded as **not executed**, which fails that leg; it is never summarised as a pass
+            (AGENTS.md §4). Byte-identity across (c)(d)(e) is claimed only while every condition in ADR-0015
+            P1 holds — in particular that parity scenarios take ground from the sim-owned analytic collider
+            and never from `avian3d`.)
+    - id: AC-6
+      given: a pair of state traces from two hosts
+      when: the parity tool compares them
+      then: the report publishes, per channel (position, velocity, aim) and per player, max |Δ|, the first
+            tick at which any channel differs, and max |Δ| sampled over the run so its growth is visible; the
+            expectation recorded for a parity scenario is max |Δ| == 0, and a nonzero value is published as a
+            measurement naming the ADR-0015 P1 condition it contradicts rather than being compared against a
+            pass/fail tolerance (ADR-0015 level P2)
+    - id: AC-7
+      given: a decision whose outcome rests on an f32 comparison — hit vs miss at `max_range`, zone choice at
+             equal distance, grounded vs airborne, the fire gate, the damage-falloff segment — or on
+             quantizing an f32 into an integer log field (hit distance in millimetres, damage in centi-HP)
+      when: the driver takes it
+      then: the driver records the relative margin of that comparison, the log footer carries the minimum over
+            the run, and the parity tool fails a run whose minimum is below the scenario's declared floor with
+            the distinct outcome `boundary-unsafe` — so a scenario drifting onto a decision boundary is fixed
+            by moving the geometry and never by widening a tolerance (AGENTS.md §4)
+    - id: AC-8
+      given: the three hosting shapes of ARCHITECTURE.md §5
+      when: each replays the recording
+      then: each drives the same `strike_sim` match driver through one public entry point; the Bevy hosts'
+            plugin only ferries recorded inputs in and events out and takes no gameplay decision of its own;
+            no presentation system writes simulation state; the driver advances exactly one tick per fixed
+            step and its tick count equals the recording's; and the engine-free leg's log equals the Bevy
+            legs' logs — demonstrated in CI by (a) vs (b) of AC-5 (AGENTS.md invariants 1, 2; ARCHITECTURE.md
+            §1.3)
+    - id: AC-9
+      given: an input recording whose header disagrees with the host — different `SIM_VERSION`,
+             `PROTOCOL_VERSION`, gameplay data hash, `TICK_HZ` or player count
+      when: a host is asked to replay it
+      then: the host refuses before the match starts, naming which field disagreed and both values, and
+            writes no decision log; a recording is never replayed against gameplay data it was not made
+            against (AGENTS.md invariants 5, 6)
+    - id: AC-10
+      given: two or more artifacts to compare
+      when: >-
+            `cargo run -p strike-lab --bin parity -- compare <a.sel> <b.sel> [...]
+            [--state <a.sst> <b.sst>]` runs
+      then: it exits 0 only when every pair is byte-identical and every run is boundary-safe, 1 on a parity
+            failure or a boundary-unsafe run, and 2 on usage, decode or path errors; it names the first
+            differing record with its tick, kind and differing field; and it writes
+            `reports/parity/<scenario>-seed<seed>/report.json` whose bytes depend only on the compared
+            artifacts — no wall clock, no host paths, no map iteration order — and whose scenario name cannot
+            escape the report root
+    - id: AC-11
+      given: the device legs (c)(d)(e) of AC-5, which no agent in this project can execute
+      when: the spike report is written
+      then: >-
+            `reports/spikes/M1-4-seeded-match-parity.md` has one row per leg with the host, the target triple,
+            the exact command, the artifact path and the digest; a leg with no artifact reads **not executed**
+            and the report's overall verdict is then "incomplete", never "pass"; and `docs/TESTING.md` carries
+            the device procedure verbatim — how the recording reaches the device, how the app is put into
+            replay mode, and how the artifacts come back — so the owner can run it without reconstructing it
+            (AGENTS.md §4, §10 "fail closed and report")
+  platforms: [android, ios, pc-host, headless-server]
+  offline_behaviour: >-
+    Fully offline on every leg. Replay reads a local recording and writes a local log; no sockets, no clock,
+    no network. The engine-free and headless legs need no display.
+  multiplayer_behaviour: >-
+    Server-authoritative replay: the recording carries only client *intents*, the driver alone advances state
+    and decides outcomes, and rejections are logged (AGENTS.md invariant 2, NETWORKING.md §4). No transport is
+    involved — real lightyear replication, prediction and rollback are M4-2/M4-5, and the live mixed-device
+    match is Spike B (M1-3).
+  non_goals:
+    - >-
+      damage, health, deaths, scores and match-state transitions as *emitted* events. The record kinds and
+      reason codes are defined and versioned now, but strike-sim has no damage/health or match rules yet
+      (M2-1, M3-2). M1-4 asserts parity over the events that exist — input accept/reject, fire gate, hitscan
+      hit/miss, and the per-tick boundary margin. The roadmap's "same match" is therefore a movement + fire +
+      hitscan match at M1; its coverage grows with M2-1/M3-2 behind a log schema bump
+    - bots and scripted brains (M3-1) — inputs come from a fixed recording
+    - >-
+      avian3d in the decision path — parity scenarios use a sim-owned analytic collider (flat plane,
+      axis-aligned boxes). Real map geometry through avian is M2+ and degrades the claim to ADR-0015 P0 plus a
+      published divergence bound (its own ADR)
+    - >-
+      adding `rand_chacha` or `glam` to strike-sim — nothing in the M1 decision path consumes randomness or
+      needs more than add/sub/scale/dot/sqrt, and an unused dependency would be flagged by cargo-machete. The
+      header reserves `seed` and the footer reserves `rng_draws` (0 until M2-1) so no schema bump is needed
+      when spread and recoil arrive
+    - >-
+      a `quality/gates.yaml` entry and a `just parity` recipe — both are protected paths
+      (quality/protected-paths.txt), so they are one separate owner-approved PR (see `delivery`)
+    - a `./strike parity` subcommand — `strike` is a protected path
+    - wire-protocol changes — the log and the recording are new local artifacts, not network messages
+    - measuring host milliseconds — tick cost is G4.headless-bench (M2), not this spike
+
+architecture:
+  owning_module: crates/strike-sim (match driver, event log)   # exclusive per PR; see `delivery` for the rest
+  touches_modules: [crates/strike-lab, crates/strike-game, apps/server, apps/desktop, apps/mobile]
+  shared_files: [Cargo.toml, Cargo.lock, quality/baselines.json, docs/TESTING.md]
+  new_dependencies: []
+  # Deliberately none. The container is hand-rolled little-endian TLV: `bitcode` is not on strike-sim's
+  # allow-list in tools/ci/check_boundaries.py (only glam, serde, rand_chacha), JSON/RON print floats as text,
+  # and any serde format's byte layout is a dependency-version property rather than ours (ADR-0015).
+  # strike-lab already has serde_json for its reports. docs/DEPENDENCIES.md therefore needs no new row.
+  dependency_edges_needed:                                    # each checked against tools/ci/check_boundaries.py
+    - "strike-sim -> (std only): allowed — strike-sim is in PURE with EXTERNAL_ALLOW {glam, serde, rand_chacha}
+       and INTERNAL {} ; encoding to an in-memory byte buffer is pure computation, not IO (same standing as
+       strike-proto's wire serialization), and no std::fs/std::net/clock is used"
+    - "strike-lab -> strike-sim: allowed — INTERNAL['strike-lab'] = {strike-game, strike-net, strike-sim}
+       (already the only edge strike-lab uses, so the harness stays Bevy-free and its suites stay seconds long)"
+    - "strike-game -> strike-sim, strike-data, bevy: allowed — INTERNAL['strike-game'] =
+       {strike-sim, strike-data, strike-net}; strike-game is not in PURE, so bevy and filesystem IO are fine,
+       and this is where the log is written to disk"
+    - "strike-server -> strike-game: allowed — INTERNAL['strike-server'] = {strike-game, strike-diag}"
+    - "strike-desktop/strike-mobile -> strike-client -> strike-game: allowed — INTERNAL['strike-desktop'] =
+       INTERNAL['strike-mobile'] = {strike-client}"
+    - "NOT NEEDED and NOT ALLOWED: strike-lab -> strike-data (the boundary checker forbids it, so the parity
+       scenario's MovementSpec reaches the reference leg through the recording header's data hash plus literal
+       lab constants, exactly as LAB_MOVEMENT does today); strike-sim -> anything (no edge is added)"
+  interfaces_changed:
+    - "new: strike_sim::eventlog — container, record kinds, reason codes, encode/decode, digest,
+       LOG_SCHEMA_VERSION"
+    - "new: strike_sim::recording — input recording format, RECORDING_SCHEMA_VERSION, fixed-point intent
+       quantization"
+    - "new: strike_sim::driver::MatchDriver — `new(MatchConfig) -> Self`, `step(&mut self, &[Intent])`,
+       `events(&self) -> &[Record]`, `state(&self) -> &[PlayerState]`, `min_margin(&self) -> f32`; pure,
+       no IO, no clock"
+    - "new: strike_sim::collider — sim-owned analytic ground (plane + AABBs) supplying `ground: Option<f32>`
+       to movement::step for parity scenarios"
+    - "new: strike_game::MatchHostPlugin + `--replay <file> --log-events <dir>` on apps/server"
+    - "new: strike_lab::parity + bin/parity (compare and reference-run)"
+  protocol_version_bump: false
+  save_schema_bump: false
+  # New artifact schema numbers instead: LOG_SCHEMA_VERSION = 1, RECORDING_SCHEMA_VERSION = 1.
+
+quality:
+  tests:                                                      # exact paths the implementation must create
+    unit:
+      - strike-sim::eventlog::tests::header_and_footer_round_trip — AC-1
+      - strike-sim::eventlog::tests::every_record_kind_round_trips — AC-1
+      - strike-sim::eventlog::tests::golden_vector_matches_the_documented_bytes — AC-1
+      - strike-sim::eventlog::tests::malformed_logs_are_rejected_with_named_errors — AC-1 (10 cases)
+      - strike-sim::eventlog::tests::prop_decode_never_panics_on_arbitrary_bytes — AC-1
+      - strike-sim::eventlog::tests::digest_is_fnv1a64_over_length_prefixed_fields — AC-1
+      - strike-sim::eventlog::tests::decision_stream_contains_no_float_field — AC-1, AC-2
+      - strike-sim::recording::tests::fixed_point_intents_round_trip_exactly — AC-1, AC-9
+      - strike-sim::recording::tests::malformed_recordings_are_rejected — AC-1
+      - strike-sim::driver::tests::two_replays_give_byte_identical_logs — AC-2
+      - strike-sim::driver::tests::digest_changes_with_seed_data_hash_and_versions — AC-2
+      - strike-sim::driver::tests::records_are_ordered_by_player_then_recording_order — AC-2
+      - strike-sim::driver::tests::no_transcendental_or_nondeterministic_api_in_the_decision_path — AC-3
+      - strike-sim::driver::tests::movement_and_hitscan_match_golden_f32_bit_patterns — AC-3, AC-5
+        # the cheapest cross-ISA detector: `cargo test -p strike-sim --target aarch64-*` fails here long
+        # before a whole match is replayed, and it needs no device-side app
+      - strike-sim::recording::tests::fixed_point_aim_decodes_without_trigonometry — AC-3
+      - strike-sim::driver::tests::crate_has_no_dependency_outside_the_allow_list — AC-3
+      - strike-sim::driver::tests::hostile_and_malformed_intents_are_rejected_and_logged — AC-4 (8 cases)
+      - strike-sim::driver::tests::a_hostile_tick_stamp_does_not_stale_later_honest_intents — AC-4
+      - strike-sim::driver::tests::rejection_sequence_uses_only_integer_decisions — AC-4
+      - strike-sim::driver::tests::boundary_margin_is_recorded_for_every_float_decision — AC-7
+      - strike-sim::driver::tests::a_scenario_on_a_decision_boundary_reports_a_tiny_margin — AC-7
+      - strike-sim::driver::tests::tick_count_equals_the_recording_and_state_is_only_driver_written — AC-8
+      - strike-sim::driver::tests::a_mismatched_recording_header_is_refused_before_the_match — AC-9
+      - strike-sim::collider::tests::analytic_ground_is_exact_and_uses_no_transcendental — AC-3, AC-5
+      - strike-lab::parity::tests::identical_logs_compare_equal — AC-10
+      - strike-lab::parity::tests::first_difference_is_named_with_tick_kind_and_field — AC-10
+      - strike-lab::parity::tests::boundary_unsafe_is_distinct_from_parity_failure — AC-7, AC-10
+      - strike-lab::parity::tests::state_trace_divergence_is_measured_per_channel — AC-6
+      - strike-lab::parity::tests::report_json_is_a_pure_function_of_the_inputs — AC-10
+      - strike-lab::parity::tests::a_report_name_cannot_escape_the_report_root — AC-10
+      - strike-lab::parity::tests::logs_from_different_recordings_are_refused_not_compared — AC-1, AC-10
+    integration:
+      - strike-lab::cli::parity_compare_exits_zero_on_identical_logs — AC-10
+        # crates/strike-lab/tests/parity_cli.rs, runs the bin
+      - strike-lab::cli::parity_compare_exits_one_and_names_the_first_difference — AC-10
+      - strike-lab::cli::parity_usage_and_decode_errors_exit_two — AC-10
+      - strike-game::match_host::replay_matches_the_engine_free_reference_log — AC-5 (a) vs (b), AC-8
+        # crates/strike-game/tests/parity_replay.rs, MinimalPlugins; the G2.integration tier (M2) gate
+      - strike-game::match_host::a_mismatched_recording_is_refused_and_no_log_is_written — AC-9
+    lab_scenarios:
+      - parity/open-ground-4p.sri          # movement only, flat analytic plane, 600 ticks
+      - parity/hitscan-boxes-2p.sri        # shots at generous geometric margins, 300 ticks
+      - parity/hostile-intents-8p.sri      # every rejection path, 900 ticks
+  performance_budget:
+    - metric: server_tick_ms_p95_8_players
+      expectation: >-
+        no regression. The driver is the server tick, so this is the first code the metric will measure; the
+        real number comes from G4.headless-bench (M2). Design constraint from it: event records are appended
+        to an in-memory buffer and flushed outside the tick — the driver itself performs no IO.
+    - metric: decision_log_bytes_per_tick_8_players
+      expectation: >-
+        measured and published in the spike report, not yet ratcheted. Expected O(10 B) per decision with
+        fixed-width records; a 900-tick 8-player parity scenario should stay under 1 MB
+  gameplay_parity_impact: >-
+    verified-by:strike-game::match_host::replay_matches_the_engine_free_reference_log — this feature is
+    itself the gameplay-parity-across-hardware test for the simulation layer (AGENTS.md invariant 3). It
+    changes no gameplay rule: the driver composes the existing movement/weapon/hitscan functions and the
+    parity scenarios use literal specs plus the bundled data hash.
+  security:
+    - >-
+      a recording is untrusted input (it may be attached to a bug report) — the decoder bounds every
+      allocation by the remaining input length, rejects unknown kinds, and must not panic on arbitrary bytes
+      (AC-1, property-tested; G5.protocol-fuzz is its long-term home at M4)
+    - >-
+      client intents inside a recording are revalidated by the driver exactly as live intents are — tick
+      plausibility, accept window, replay/duplicate suppression, wish sanitisation, fire gate (AC-4)
+    - a claimed position in a recording is rejected and logged, never applied (AC-4)
+    - log and report paths are revalidated before writing, so a scenario name cannot escape the root (AC-10)
+    - >-
+      no personal data in any artifact — the log carries player *indices*, never names, addresses or device
+      identifiers (SECURITY_PRIVACY_COMPLIANCE.md; the device legs' artifacts are pulled from a dev build)
+
+compatibility:
+  protocol_version: unchanged
+  content_version: unchanged
+  minimum_device_tier: Low            # replay is cheaper than a live match; the device legs are dev builds
+  # New: LOG_SCHEMA_VERSION / RECORDING_SCHEMA_VERSION start at 1. An unknown value is refused, never guessed.
+  # Adding damage/death/match-state records at M2-1/M3-2 bumps LOG_SCHEMA_VERSION; old logs stay decodable
+  # but are never compared against a different version.
+
+observability:
+  logs:
+    - "host stdout on replay: recording digest, roster, tick count, log path, log digest, min margin — one line"
+    - "parity stdout: one line per pair with verdict, digests and the first differing record"
+  metrics: []                         # dev/test tooling, no analytics events
+  failure_signals:
+    - "(a) vs (b) digests differ in CI: structural divergence between the engine-free driver and the Bevy host"
+    - "a device leg's digest differs from (b): an ADR-0015 P1 condition has broken — check the state trace's
+       first diverging tick and which channel moved"
+    - "`boundary-unsafe`: a parity scenario has drifted onto a decision boundary; move the geometry, never the
+       threshold"
+    - "no_transcendental_or_nondeterministic_api_in_the_decision_path failing: someone put platform-dependent
+       math in the simulation"
+    - "a device leg with no artifact: not executed, which fails that leg"
+
+release:
+  feature_flag: none                  # replay mode is a dev/CI path, selected by an explicit argument or file
+  rollout_notes: >-
+    Not shipped as a player feature. The mobile parity mode must be compiled out of, or inert in, release
+    builds: it reads a file from the app's own documents directory and writes artifacts beside it, which has
+    no place in a store build. Verify before M7 that no release AAB/IPA contains the replay entry point.
+
+delivery:
+  # ~800 changed lines per PR (docs/AI_OPERATIONS.md §5). The whole feature is ~2600-3000 lines, so it is a
+  # stack. Each PR is independently verifiable and mergeable; each names its own ACs.
+  pr_stack:
+    - id: PR-0
+      title: "docs: ADR-0015 + this contract"
+      owns: [docs/adr/0015-server-event-log-and-determinism-scope.md, docs/contracts/seeded-match-parity.yaml]
+      size_estimate_lines: 300
+      note: >-
+        `docs/adr/**` is a protected path and check_protected_paths.py matches *added* files too, so this PR
+        needs owner approval — which is the right gate anyway, since accepting an ADR is the owner's act.
+        Keeping it separate means PR-1..PR-5 touch no protected path.
+    - id: PR-1a
+      title: "feat(sim): versioned decision-log container"
+      owns: [crates/strike-sim]
+      acs: ["AC-1 (log half)"]
+      size_estimate_lines: 1000
+      note: >-
+        Over the ~800-line guideline (docs/AI_OPERATIONS.md §5) and left whole deliberately: an encoder
+        without its decoder, or either without the malformed-input tests, is not independently verifiable,
+        which is what the guideline's stacking remedy is for. About 55% is doc comments and tests.
+    - id: PR-1b
+      title: "feat(sim): fixed-point input recording format"
+      owns: [crates/strike-sim]
+      acs: ["AC-1 (recording half)", AC-3, AC-9]
+      size_estimate_lines: 500
+    - id: PR-2
+      title: "feat(sim): engine-free match driver, analytic collider, boundary margins"
+      owns: [crates/strike-sim]
+      acs: [AC-2, AC-4, AC-7, AC-9]
+      size_estimate_lines: 750
+    - id: PR-3
+      title: "feat(lab): parity comparison tool + reference replay leg + parity scenarios"
+      owns: [crates/strike-lab]
+      acs: [AC-6, AC-10, "AC-5 leg (a)"]
+      size_estimate_lines: 700
+    - id: PR-4
+      title: "feat(game): MatchHostPlugin, apps/server --replay, headless parity integration test"
+      owns: [crates/strike-game, apps/server]
+      acs: [AC-8, "AC-5 leg (b)"]
+      size_estimate_lines: 500
+      note: Bevy-heavy; build alone (one Bevy build at a time, shared CARGO_TARGET_DIR)
+    - id: PR-5
+      title: "feat(client): PC-host and phone-host parity mode + device procedure + spike report"
+      owns: [crates/strike-client, apps/desktop, apps/mobile, docs/TESTING.md, reports/spikes]
+      acs: ["AC-5 legs (c)(d)(e)", AC-11]
+      size_estimate_lines: 400
+      note: legs (c)(d)(e) are owner-run; this PR lands the mode, the documented commands and the report
+            skeleton with every device leg marked "not executed" until an artifact exists
+    - id: PR-6
+      title: "chore(governance): G2.parity-replay gate + `just parity` recipe"
+      owns: [quality/gates.yaml, Justfile]
+      size_estimate_lines: 25
+      note: >-
+        Protected paths — owner-approved PR of its own, after PR-4 is green. Proposed gate covers legs (a) and
+        (b) only, tiers [pr, nightly, release], active_from M1. The device legs get no gate until a device
+        farm exists (cf. G4.device-perf at M5), because a gate that can never be executed in CI is
+        permanently red and "not executed != passed".
