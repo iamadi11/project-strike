@@ -1,0 +1,159 @@
+# Feature contract — StrikeTestLab skeleton (BACKLOG M1-5).
+feature: striketestlab-skeleton
+title: Deterministic StrikeTestLab harness — N loopback clients, impairment layer, JSON reports
+milestone: M1
+status: in_progress                  # done once reviewed and merged
+owner_request: "M1-5 StrikeTestLab skeleton: N loopback clients, impairment layer, JSON reports"
+
+requirements:
+  behaviour:
+    - id: AC-1
+      given: a scenario file in RON
+      when: it is loaded
+      then: it parses into a validated Scenario, and every out-of-range or contradictory field is rejected
+            with a named error, never silently defaulted — scenario name not 1..=64 of [a-z0-9_-],
+            clients outside 1..=8, duration_s outside 1..=3600, tick_hz outside 1..=240,
+            latency_ms + jitter_ms above 10000, a percentage that is not finite and within 0..=100,
+            an assertion parameter out of range, an empty assert list, and an unknown field at any level
+            (including inside `network`)
+    - id: AC-2
+      given: the same scenario file and the same seed, on the same build and platform
+      when: the harness runs twice, in one process or in two
+      then: both runs produce byte-identical report JSON — no wall clock, no map iteration order, no thread
+            scheduling and no host paths in the result — a different seed changes the report, and one
+            client's own link statistics do not change when other clients are added to the run.
+            (Same build and platform: f32 trigonometry drives the scripted arcs, and std's trig is not
+            bit-reproducible across libm versions — the same scope as the determinism note in
+            ARCHITECTURE.md §4.)
+    - id: AC-3
+      given: a scenario with 1..=8 simulated clients
+      when: the run executes
+      then: every client sends only input intents over its link and the server alone advances strike-sim
+            movement state; a packet claiming a position is counted as rejected and never applied; an intent
+            stamped with a tick the server cannot accept (in its future, or further behind than the accept
+            window) is rejected rather than applied; and no player ends further from its spawn than
+            sprint_speed x duration_s, whatever a client claimed
+    - id: AC-4
+      given: an impairment config (latency, jitter, loss, duplication, reordering)
+      when: packets cross a link for the whole run
+      then: the report publishes the measured delivery statistics — sent, lost, duplicated, delivered,
+            shoved, out-of-order, in-flight, and delay min/mean/max — the accounting identity
+            delivered + lost + in_flight == sent + duplicated holds for every link and every configuration,
+            the measured loss, duplication and shove rates match the configured percentages within a
+            tolerance derived from the packet count (3 sigma; docs/TESTING.md §2), a scenario can assert the
+            loss rate two-sidedly with LossPctWithin, and with a clean config every packet arrives exactly
+            once, in order, after latency_ms
+    - id: AC-5
+      given: a finished run
+      when: the report is written
+      then: reports/striketestlab/<scenario>-seed<seed>/report.json contains schema_version, the scenario,
+            per-player results, per-link statistics, server counters, per-tick work statistics
+            (mean/p50/p95/max) and one result row per assertion with the measured value it rests on; a
+            failed assertion sets verdict "fail" and makes the run exit non-zero; a report whose scenario
+            name would escape the report root is refused
+    - id: AC-6
+      given: a suite directory of scenarios
+      when: `cargo run -p strike-lab --bin lab -- <suite>` runs
+      then: every scenario in the suite runs in file-name order (a rejected file fails that scenario and
+            does not stop the others), each run that started writes its own report, the summary names each
+            scenario with its verdict, and the exit code is 0 only when every scenario passed — 1 on a
+            failed assertion or a rejected file, 2 on usage errors, an unknown or empty suite, or a suite
+            root that cannot be listed
+  platforms: [headless-server]        # the harness itself is host-side only; it tests the shared simulation
+  offline_behaviour: fully offline — in-process loopback links only, no sockets, no internet, no wall clock
+  multiplayer_behaviour: >-
+    Models the server-authoritative loop of NETWORKING.md §4 at simulation level: clients send intents,
+    the server owns state. Real lightyear transport, replication and the join handshake are exercised by
+    the netsim suite at M4 (G3.netsim), not here.
+  non_goals:
+    - weapons, hitscan, damage and match rules in the harness (M2-1, M3-2): the runner steps movement only
+    - bot brains (M3-1) — clients here replay scripted, seeded intent patterns
+    - bandwidth caps and disconnect/reconnect windows (M4-5, need the real transport)
+    - replication, prediction, rollback and desync measurement (M4-2): clients record snapshots, nothing more
+    - Bevy or avian in the harness: strike-lab stays engine-free so suites run in seconds
+    - wiring `just lab <suite>` to this binary (Justfile is a protected path — separate owner-approved PR)
+
+architecture:
+  owning_module: crates/strike-lab                          # exclusive crate set for this run
+  touches_modules: []
+  shared_files: [Cargo.toml, Cargo.lock, quality/baselines.json]
+  new_dependencies:
+    - "serde_json 1.0.154 — MIT OR Apache-2.0, already in the tree via bevy; JSON reports (AC-5)"
+  interfaces_changed: []
+  protocol_version_bump: false
+  save_schema_bump: false
+
+quality:
+  tests:                                                    # exact paths; `cargo test -p strike-lab`
+    unit:
+      - strike-lab::scenario::tests::valid_scenario_parses_with_stated_defaults — AC-1
+      - strike-lab::scenario::tests::network_defaults_to_clean — AC-1
+      - strike-lab::scenario::tests::invalid_scenarios_are_rejected — AC-1 (12 cases)
+      - strike-lab::scenario::tests::empty_assertions_and_unknown_fields_are_rejected — AC-1
+      - strike-lab::impair::tests::invalid_impairments_are_rejected — AC-1
+      - strike-lab::rng::tests::same_seed_same_sequence — AC-2
+      - strike-lab::rng::tests::streams_are_independent — AC-2
+      - strike-lab::rng::tests::certain_outcomes_consume_no_randomness — AC-2
+      - strike-lab::rng::tests::unit_is_in_range_and_below_is_bounded — AC-2
+      - strike-lab::impair::tests::prop_same_seed_same_decisions — AC-2
+      - strike-lab::net::tests::client_streams_are_independent_of_client_count — AC-2
+      - strike-lab::runner::tests::same_scenario_and_seed_give_byte_identical_reports — AC-2
+      - strike-lab::runner::tests::a_different_seed_changes_the_run — AC-2
+      - strike-lab::runner::tests::a_clients_own_link_is_unchanged_by_the_client_count — AC-2
+      - strike-lab::net::tests::clean_loopback_carries_both_directions — AC-3
+      - strike-lab::runner::tests::claimed_state_and_future_intents_are_rejected_and_never_applied — AC-3
+      - strike-lab::runner::tests::no_player_moves_further_than_the_rules_allow — AC-3
+      - strike-lab::runner::tests::runs_scale_from_one_to_eight_clients — AC-3
+      - strike-lab::runner::tests::lab_movement_is_valid_and_matches_the_bundled_data — AC-3
+      - strike-lab::report::tests::applied_claims_fail_the_run — AC-3
+      - strike-lab::impair::tests::clean_link_delivers_once_in_order — AC-4
+      - strike-lab::impair::tests::latency_holds_packets_back — AC-4
+      - strike-lab::impair::tests::loss_and_duplication_match_config — AC-4 (3 seeds)
+      - strike-lab::impair::tests::shove_rate_matches_reorder_pct — AC-4 (3 rates)
+      - strike-lab::impair::tests::reordering_shows_up_as_out_of_order_deliveries — AC-4
+      - strike-lab::impair::tests::delay_stays_within_latency_plus_jitter — AC-4
+      - strike-lab::impair::tests::prop_delivery_accounting_is_exact — AC-4
+      - strike-lab::runner::tests::a_lossy_run_completes_and_reports_the_loss — AC-4
+      - strike-lab::report::tests::every_assertion_is_checked_against_the_measurements — AC-5
+      - strike-lab::report::tests::percentiles_use_nearest_rank — AC-5
+      - strike-lab::report::tests::report_json_has_the_required_fields_and_is_written_once_per_run — AC-5
+      - strike-lab::report::tests::a_report_with_an_invalid_name_is_not_written — AC-5
+      - strike-lab::suite::tests::bundled_smoke_suite_passes — AC-6
+      - strike-lab::suite::tests::unknown_empty_and_unreadable_suites_are_errors — AC-6
+      - strike-lab::suite::tests::failing_and_malformed_scenarios_fail_the_suite — AC-6
+    integration:                                            # crates/strike-lab/tests/cli.rs, runs the binary
+      - strike-lab::cli::the_smoke_suite_exits_zero_and_reports_every_scenario — AC-5, AC-6
+      - strike-lab::cli::two_processes_write_byte_identical_reports — AC-2
+      - strike-lab::cli::a_failing_scenario_exits_one_and_names_the_assertion — AC-5, AC-6
+      - strike-lab::cli::usage_and_configuration_errors_exit_two — AC-6
+      - strike-lab::cli::list_prints_the_available_suites — AC-6
+    lab_scenarios: [smoke/movement-8p.ron, smoke/lossy-4p.ron]
+  performance_budget:
+    - metric: server_tick_ms_p95_8_players
+      expectation: >-
+        not measured here — the harness counts simulated work units per tick, not host milliseconds;
+        G4.headless-bench (BACKLOG M2) sets the real number
+  gameplay_parity_impact: none                              # test-only crate, no gameplay rules changed
+  security:
+    - every scenario field is range-checked before use (AC-1)
+    - client packets carrying state are rejected by the server loop (AC-3)
+    - a client's own tick is treated as client data: implausible ticks are refused, so a hostile tick
+      cannot make every later honest intent look stale (AC-3)
+    - report paths are revalidated before writing, so a scenario name cannot escape the report root (AC-5)
+
+compatibility:
+  protocol_version: unchanged
+  content_version: unchanged
+  minimum_device_tier: Low                                  # not shipped in the app
+
+observability:
+  logs: ["lab stdout: one line per scenario with verdict, failed assertion names and report path"]
+  metrics: []                                               # host-side test tooling, no analytics
+  failure_signals:
+    - a suite exits non-zero in the Nightly tier once the G3 gates activate (M3)
+    - a report whose assertion rows do not match the scenario's assert list
+    - lab_movement_is_valid_and_matches_the_bundled_data failing: the harness drifted from assets/data
+
+release:
+  feature_flag: none                                        # test tooling, never in a client build
+  rollout_notes: not shipped

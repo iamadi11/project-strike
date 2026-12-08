@@ -16,33 +16,61 @@
 
 ## 2. StrikeTestLab (`crates/strike-lab/`)
 
-A headless harness that runs from the command line (`just lab <suite>`, crate `strike-lab`):
+A headless harness that runs from the command line (crate `strike-lab`; contract
+`docs/contracts/striketestlab-skeleton.yaml`):
 
-- Starts a server (in-process or separate headless process) and N simulated clients (bots driving real input
-  intents through the real protocol over loopback sockets).
-- Network impairment layer in the transport adapter: latency, jitter, loss, duplication, reordering, bandwidth cap,
-  disconnect/reconnect.
-- Scenario DSL (YAML) — example:
-
-```yaml
-scenario: tdm-8p-lossy
-map: compact_01
-mode: tdm
-seed: 1234
-clients: 8
-network: { latency_ms: 100, jitter_ms: 30, loss_pct: 2 }
-duration_s: 300
-assert:
-  - no_server_exceptions
-  - match_completes
-  - score_consistent_across_clients
-  - no_desync_corrections_over: { units: 0.5, max_count: 20 }
-  - server_tick_ms_p95_below: baseline.server_tick_ms_p95_8_players
+```text
+cargo run -p strike-lab --bin lab -- smoke        # today
+just lab <suite>                                  # once the recipe is wired (protected path, owner approval)
 ```
 
-- Records per run: seed, inputs, server event log, client corrections, perf counters, logs → `reports/striketestlab/<run>/`.
-- **Replay:** re-run a recorded input log against the same build to reproduce a failure (same build/platform; see
-  determinism note in `ARCHITECTURE.md` §4).
+- Runs a simulated server and N simulated clients (1..=8) in one process. Clients send only input intents;
+  the server alone advances the `strike-sim` rules and publishes snapshots, so a lab run cannot "pass" by
+  letting a client decide an outcome. A packet that claims state is counted and dropped.
+- Network impairment in the link layer: latency, jitter, loss, duplication, reordering — every decision drawn
+  from the scenario's seed, with an independent stream per client, per direction **and per decision kind**, so
+  a run is reproducible, adding a client cannot change what the others experience, and changing one
+  impairment parameter does not re-roll the others. Bandwidth caps and disconnect/reconnect arrive with the
+  real transport (M4-5). Two things to know when reading the numbers:
+  - `duplicate_pct` applies to the packets loss let through, so duplicates are that share of `sent - lost`
+    (with `loss_pct: 3, duplicate_pct: 1` the realised duplication of offered traffic is 0.97 %).
+  - `reorder_pct` is measured directly as `shoved` (packets given an extra random delay). `out_of_order` is
+    the *consequence* — a delivery that arrived after a packet sent later — and jitter causes it too, so it
+    is not a measurement of `reorder_pct`.
+- Tolerances: a scenario asserting a measured rate (`LossPctWithin`) should allow 3 sigma for the packet count
+  of the run, i.e. `3 * sqrt(p * (1 - p) / n) * 100` percentage points — for `lossy-4p.ron` (p = 0.03,
+  n ≈ 308 packets per link) that is 3 points. Widening a tolerance to make a red suite green is a gate
+  weakening (AGENTS.md §4); recompute it from `n` instead.
+- Scenario files are **RON**, like the gameplay data (one serialization format in the project), one directory
+  per suite under `crates/strike-lab/scenarios/`. Unknown fields and out-of-range values are rejected:
+
+```ron
+Scenario(
+    scenario: "lossy-4p",
+    seed: 20251208,
+    clients: 4,
+    duration_s: 10,                 // tick_hz defaults to strike-sim's TICK_HZ
+    network: Impairment(latency_ms: 90, jitter_ms: 30, loss_pct: 3.0, duplicate_pct: 1.0, reorder_pct: 2.0),
+    assert: [
+        NoServerErrors,
+        NoClaimedStateApplied,
+        DeliveredPctAtLeast(95.0),
+        MaxDelayBelowMs(242),
+        EveryClientMovedAtLeast(5.0),
+    ],
+)
+```
+
+- Records per run: the scenario, the seed, per-player results, per-link packet statistics (sent/lost/
+  duplicated/delivered/shoved/out-of-order/in-flight and delay min/mean/max), server counters, per-tick work
+  units and one row per assertion with the measured value it rests on →
+  `reports/striketestlab/<scenario>-seed<seed>/report.json`. The path and the bytes depend only on the
+  scenario and its seed: two runs of the same file produce identical reports, so a diff is a real change.
+- Work units (packets handled, players stepped, snapshots sent) are *not* milliseconds. Host timings come
+  from the headless bench (G4.headless-bench, M2); the lab must never pretend to measure frame cost.
+- **Replay:** re-running the scenario file reproduces the run (same build/platform; see the determinism note
+  in `ARCHITECTURE.md` §4). Map and mode fields, bots, match lifecycle and desync measurement join the
+  scenario schema with M2-1/M3-1/M3-2 and M4-2.
 
 ## 3. What makes a good test here
 

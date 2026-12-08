@@ -1,0 +1,18 @@
+// Eight clients on a clean link: the baseline every other scenario is compared against.
+Scenario(
+    scenario: "movement-8p",
+    seed: 1234,
+    clients: 8,
+    duration_s: 10,
+    assert: [
+        NoServerErrors,
+        NoClaimedStateApplied,
+        DeliveredPctAtLeast(100.0),
+        LossPctWithin(0.0, 0.0),
+        MaxDelayBelowMs(1),
+        EveryClientMovedAtLeast(5.0),
+        // Busiest tick (every 97th): 8 intents + 8 state claims + 8 future-stamped intents + 8 steps
+        // + 8 snapshots = 40 units. Ordinary ticks cost 24.
+        MaxTickWorkBelow(41),
+    ],
+)

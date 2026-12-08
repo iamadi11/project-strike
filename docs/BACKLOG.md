@@ -20,6 +20,9 @@ Status and evidence: `reports/milestones/M0.md`. All M0 items done; bump to M1 a
 - [ ] M1-3 Spike B: lightyear listen-server on phone, mDNS + broadcast + manual IP/QR, 4 mixed devices, hotspot test (ADR-0003 criteria)
 - [ ] M1-4 Spike C: headless server + PC host + phone host run the same seeded match; server event logs compared
 - [ ] M1-5 StrikeTestLab skeleton: N loopback clients, impairment layer, JSON reports
+  - [ ] M1-5a Wire `just lab <suite>` to `cargo run -p strike-lab --bin lab` (the `Justfile` is a protected
+        path, so this needs an owner-approved PR of its own). Until then the G3/G4 `just lab` gates still
+        exit 78 and the harness is reachable only through `cargo run` and its own tests.
 - [ ] M1-6 iOS build in CI on GitHub-hosted macOS (ADR-0014); Info.plist local-network keys
 - [ ] M1-7 Decision report: Bevy confirmed or Godot+gdext fallback (owner approves ADR status)
 
