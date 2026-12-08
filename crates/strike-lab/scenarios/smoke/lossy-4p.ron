@@ -15,7 +15,9 @@ Scenario(
     assert: [
         NoServerErrors,
         NoClaimedStateApplied,
-        DeliveredPctAtLeast(95.0),
+        // Liveness floor, not a knife edge: 3 % loss plus a 3-sigma band (3 points) leaves at least
+        // ~94 % delivered, so 93 catches a broken link without failing on an unlucky seed.
+        DeliveredPctAtLeast(93.0),
         // Two-sided check that the link really dropped what the scenario asked for. Tolerance from the
         // packet count: ~308 packets per link at p = 0.03 gives sigma = 0.98 points, so 3 points is 3 sigma.
         LossPctWithin(3.0, 3.0),
