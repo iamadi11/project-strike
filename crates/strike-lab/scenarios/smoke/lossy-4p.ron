@@ -1,0 +1,26 @@
+// Four clients on a link with latency, jitter, loss, duplication and reordering: the run must still
+// complete, the server must still own the outcome, and the report must show the impairment.
+Scenario(
+    scenario: "lossy-4p",
+    seed: 20251208,
+    clients: 4,
+    duration_s: 10,
+    network: Impairment(
+        latency_ms: 90,
+        jitter_ms: 30,
+        loss_pct: 3.0,
+        duplicate_pct: 1.0,
+        reorder_pct: 2.0,
+    ),
+    assert: [
+        NoServerErrors,
+        NoClaimedStateApplied,
+        DeliveredPctAtLeast(95.0),
+        // Two-sided check that the link really dropped what the scenario asked for. Tolerance from the
+        // packet count: ~308 packets per link at p = 0.03 gives sigma = 0.98 points, so 3 points is 3 sigma.
+        LossPctWithin(3.0, 3.0),
+        // Worst case: (90 + 30) base + (90 + 30 + 1) reordering shove = 241 ms.
+        MaxDelayBelowMs(242),
+        EveryClientMovedAtLeast(5.0),
+    ],
+)

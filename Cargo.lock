@@ -7102,6 +7102,13 @@ dependencies = [
 [[package]]
 name = "strike-lab"
 version = "0.1.0"
+dependencies = [
+ "proptest",
+ "ron",
+ "serde",
+ "serde_json",
+ "strike-sim",
+]
 
 [[package]]
 name = "strike-mobile"
