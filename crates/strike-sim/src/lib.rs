@@ -100,7 +100,97 @@ impl core::ops::Mul<f32> for Vec3 {
 
 #[cfg(test)]
 mod tests {
-    use super::relative_margin;
+    use super::*;
+
+    /// Runs a fixed movement script and fixed shots and returns every resulting f32 as raw bits.
+    fn golden_run() -> Vec<u32> {
+        use crate::hitscan::{Hitbox, Zone, raycast_with_margin};
+        use crate::movement::{MoveInput, MoveState, MovementSpec, step};
+        let spec = MovementSpec {
+            walk_speed: 4.5,
+            sprint_speed: 6.5,
+            crouch_speed: 2.0,
+            ground_accel: 30.0,
+            ground_decel: 20.0,
+            gravity: 9.81,
+            jump_speed: 5.0,
+        };
+        let dt = 1.0 / TICK_HZ as f32;
+        let mut s = MoveState {
+            position: Vec3::new(0.25, 0.0, -1.5),
+            velocity: Vec3::ZERO,
+            grounded: true,
+        };
+        let mut bits = Vec::new();
+        for tick in 0..90u32 {
+            let input = MoveInput {
+                wish: [0.6, 0.8],
+                sprint: tick < 40,
+                crouch: tick >= 70,
+                jump: tick == 20,
+            };
+            s = step(&s, &input, Some(0.0), &spec, dt);
+            if tick % 15 == 14 {
+                for v in [s.position, s.velocity] {
+                    bits.extend([v.x.to_bits(), v.y.to_bits(), v.z.to_bits()]);
+                }
+            }
+        }
+        let boxes = [
+            Hitbox::capsule(
+                1,
+                Zone::Body,
+                Vec3::new(3.0, 0.2, 40.0),
+                Vec3::new(3.0, 1.3, 40.0),
+                0.3,
+            ),
+            Hitbox::sphere(1, Zone::Head, Vec3::new(3.0, 1.75, 40.0), 0.15),
+            Hitbox::capsule(
+                2,
+                Zone::Body,
+                Vec3::new(-7.3, 0.2, 61.7),
+                Vec3::new(-7.3, 1.3, 61.7),
+                0.3,
+            ),
+        ];
+        let eye = s.position + Vec3::new(0.0, 1.6, 0.0);
+        for target in [
+            Vec3::new(3.0, 1.75, 40.0),
+            Vec3::new(3.0, 0.9, 40.0),
+            Vec3::new(-7.3, 1.0, 61.7),
+            // Off-centre, so the graze margins depend on the miss-distance arithmetic, not just r².
+            Vec3::new(3.21, 0.9, 40.0),
+            Vec3::new(3.07, 1.81, 39.97),
+            // A clean miss between the two targets.
+            Vec3::new(-2.0, 1.0, 50.0),
+        ] {
+            let (hit, margin) = raycast_with_margin(eye, target - eye, 1000.0, 9, &boxes);
+            bits.push(hit.map_or(u32::MAX, |h| h.distance.to_bits()));
+            bits.push(margin.to_bits());
+        }
+        bits
+    }
+
+    /// AC-3 / AC-5: the cheapest cross-ISA detector. Run as `cargo test -p strike-sim --target aarch64-…`
+    /// it would fail here long before a whole match is replayed on a device (no such run is wired up yet):
+    /// these bits were captured on x86-64, and the rules use only IEEE `+ − × ÷ sqrt` on f32, so a mismatch
+    /// is a P1 condition broken on that target.
+    #[test]
+    fn movement_and_hitscan_match_golden_f32_bit_patterns() {
+        let bits = golden_run();
+        assert_eq!(bits, golden_run(), "not even reproducible in-process");
+        assert_eq!(bits, GOLDEN_BITS, "{bits:#010x?}");
+    }
+
+    const GOLDEN_BITS: &[u32] = &[
+        0x3feb851e, 0x00000000, 0x3f1eb853, 0x40799999, 0x00000000, 0x40a66666, 0x40728f62,
+        0x3f8f92c4, 0x404e147d, 0x40799999, 0x3fdd7099, 0x40a66666, 0x40b7ae1b, 0x3f42aa98,
+        0x40ba3d6f, 0x40799999, 0xc04b333c, 0x40a66666, 0x40ea8f67, 0x00000000, 0x40fe1475,
+        0x402ccccd, 0x00000000, 0x40666667, 0x4106e14e, 0x00000000, 0x411681b1, 0x3f99999a,
+        0x00000000, 0x3fcccccd, 0x41107ae7, 0x00000000, 0x41234e7d, 0x3f99999a, 0x00000000,
+        0x3fcccccd, 0x41f1fb82, 0x3cb851ec, 0x41f0d7e2, 0x3db851ec, 0x4256e55d, 0x3db851ec,
+        0x41f17e7f, 0x3d42a562, 0x41f2343a, 0x3c7490b3, 0xffffffff, 0x3f7a22e2,
+    ];
 
     #[test]
     fn relative_margin_is_scaled_symmetric_and_worst_case_on_nonsense() {
