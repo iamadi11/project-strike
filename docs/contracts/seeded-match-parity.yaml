@@ -21,7 +21,8 @@ requirements:
             `strike_proto::PROTOCOL_VERSION`, the gameplay data hash (`strike_data::bundled_hash()`), `TICK_HZ`,
             seed, input-recording digest, stream kind, the player roster in ascending `PlayerId`, and a
             length-prefixed scenario name of 1..=64 of [a-z0-9_-] — and a footer with record count, rng draw
-            count and an FNV-1a-64 digest over everything before it; every field is a fixed-width
+            count and an FNV-1a-64 digest over everything before it (as three length-prefixed parts — header, body,
+            footer prefix); every field is a fixed-width
             little-endian integer, a bool or a length-prefixed byte string, and the decision stream contains
             no floating-point field at all; and decoding fails with a named error, never a guess or a panic,
             on a bad magic, an unknown schema version, a truncated body, an unknown record kind, a record
@@ -142,8 +143,8 @@ requirements:
     match is Spike B (M1-3).
   non_goals:
     - >-
-      damage, health, deaths, scores and match-state transitions as *emitted* events. The record kinds and
-      reason codes are defined and versioned now, but strike-sim has no damage/health or match rules yet
+      damage, health, deaths, scores and match-state transitions as *emitted* events. Record codes 7..=9 are
+      reserved now (so they are never reused) but may only be emitted behind a LOG_SCHEMA_VERSION bump, and strike-sim has no damage/health or match rules yet
       (M2-1, M3-2). M1-4 asserts parity over the events that exist — input accept/reject, fire gate, hitscan
       hit/miss, and the per-tick boundary margin. The roadmap's "same match" is therefore a movement + fire +
       hitscan match at M1; its coverage grows with M2-1/M3-2 behind a log schema bump
@@ -327,11 +328,13 @@ delivery:
       title: "feat(sim): versioned decision-log container"
       owns: [crates/strike-sim]
       acs: ["AC-1 (log half)"]
-      size_estimate_lines: 1000
+      size_estimate_lines: 1830
       note: >-
         Over the ~800-line guideline (docs/AI_OPERATIONS.md §5) and left whole deliberately: an encoder
         without its decoder, or either without the malformed-input tests, is not independently verifiable,
-        which is what the guideline's stacking remedy is for. About 55% is doc comments and tests.
+        which is what the guideline's stacking remedy is for. Actual: 683 lines of code, 227 of doc comments
+        (including the byte-layout table) and 846 of tests; the estimate grew from 1000 after review added
+        the golden vector, the property test and the decode-side malformed cases this contract names.
     - id: PR-1b
       title: "feat(sim): fixed-point input recording format"
       owns: [crates/strike-sim]

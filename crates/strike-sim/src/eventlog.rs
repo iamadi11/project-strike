@@ -20,11 +20,67 @@
 //!
 //! # Which comparisons are unconditional
 //!
-//! The header, the body and the footer's `record_count`/`rng_draws` contain no float-derived value, so they
-//! are identical on every host unconditionally (ADR-0015 level P0). The footer's `min_margin_q` *is*
-//! float-derived — it is the quantized minimum of the relative margins of the run's float comparisons — so
-//! it, and therefore the digest that covers it, belong to the conditional claim (level P1). A comparison
-//! tool that wants the unconditional check must compare the P0 fields field-wise rather than by digest.
+//! "No field is a float" is not the same as "no value is float-derived". The split (ADR-0015):
+//!
+//! * **P0, unconditional on every host:** the header, the intent records (`IntentAccepted`,
+//!   `IntentRejected`, `StateClaimRejected` — their payloads come straight from the fixed-point input
+//!   recording), and `ShotGated`.
+//! * **P1, conditional on the determinism conditions:** `ShotFired` (`origin_mm`, `dir_q` are quantized from
+//!   the simulated f32 state), `HitscanHit`/`HitscanMiss` (*whether* a hit happened is an f32 comparison, and
+//!   `distance_mm` is quantized from one), the footer's `min_margin_q` (the quantized minimum relative margin
+//!   over the run's float comparisons), and therefore `record_count`, the body as a whole and the digest.
+//!   `rng_draws` is P0 while no rule draws randomness conditionally on a float (true at M1).
+//!
+//! A comparison tool that wants the unconditional check compares the P0 records and header field-wise; a
+//! digest or whole-body difference is a P1 finding, to be read against the run's margin.
+//!
+//! # Byte layout (schema 1)
+//!
+//! All integers little-endian. Offsets are from the start of the container.
+//!
+//! | Offset | Width | Field |
+//! |---|---|---|
+//! | 0 | 8 | magic `STRK-LOG` |
+//! | 8 | 2 | `LOG_SCHEMA_VERSION` (u16) |
+//! | 10 | 1 | stream kind: 0 decisions, 1 state trace |
+//! | 11 | 1 | reserved, must be 0 |
+//! | 12 | 4 | `sim_version` (u32) |
+//! | 16 | 4 | `protocol_version` (u32) |
+//! | 20 | 8 | `data_hash` (u64) |
+//! | 28 | 4 | `tick_hz` (u32) |
+//! | 32 | 8 | `seed` (u64) |
+//! | 40 | 8 | `recording_digest` (u64) |
+//! | 48 | 4 | `tick_count` (u32) |
+//! | 52 | 4 | `trace_stride` (u32): 0 for decisions, ≥ 1 for a state trace |
+//! | 56 | 1 | roster length `n`, 1..=8 |
+//! | 57 | 5·n | roster, ascending: `id` (u32), `team` (u8) |
+//! | … | 1 + len | scenario name: length (u8, 1..=64), then `[a-z0-9_-]` bytes |
+//! | … | … | body: records or samples |
+//! | … | 4 | footer magic `ENDL` |
+//! | … | 8 | `record_count` (u64) |
+//! | … | 8 | `rng_draws` (u64) |
+//! | … | 4 | `min_margin_q` (u32): `0..=2^24`, or `u32::MAX` for none |
+//! | end−8 | 8 | digest (u64) |
+//!
+//! A decision record is `kind` (u8), `tick` (u32), `player` (u32), then the payload for its kind:
+//!
+//! | Kind | Record | Payload |
+//! |---|---|---|
+//! | 0 | `IntentAccepted` | `intent_tick` u32, `wish_x` i16, `wish_z` i16, `flags` u8 |
+//! | 1 | `IntentRejected` | `intent_tick` u32, reason u8 |
+//! | 2 | `StateClaimRejected` | reason u8 |
+//! | 3 | `ShotFired` | `weapon` u16, `seq` u32, `origin_mm` 3×i32, `dir_q` 3×i16 |
+//! | 4 | `ShotGated` | `weapon` u16, reason u8 |
+//! | 5 | `HitscanHit` | `target` u32, `zone` u8 (0 head, 1 body, 2 limb), `distance_mm` u32, `hitbox_index` u16 |
+//! | 6 | `HitscanMiss` | — |
+//! | 7..=9 | reserved | rejected by a schema-1 reader |
+//!
+//! Reject reasons: 0 intent from future, 1 too old, 2 stale, 3 malformed, 4 claimed state, 5 fire gate
+//! closed, 6 unknown weapon. A state sample is `tick` (u32), `player` (u32), nine `f32::to_bits` words.
+//!
+//! The digest is **not** plain FNV-1a over the bytes. It is FNV-1a-64 (offset `0xcbf29ce484222325`, prime
+//! `0x100000001b3`) over three parts — header, body, footer up to the digest — each preceded by its length
+//! as a little-endian u64 ([`digest_of`]).
 
 use crate::{PlayerId, Tick};
 
@@ -53,6 +109,9 @@ pub const MARGIN_SCALE: u32 = 1 << 24;
 /// Footer magic + `record_count` + `rng_draws` + `min_margin_q`, before the 8-byte digest. Fixed width, so
 /// decoding splits the footer off the end rather than scanning the body for its magic.
 const FOOTER_PREFIX_LEN: usize = FOOTER_MAGIC.len() + 8 + 8 + 4;
+
+/// Hit zones a `HitscanHit` may carry: `crate::hitscan::Zone` discriminants 0 head, 1 body, 2 limb.
+pub const ZONE_COUNT: u8 = 3;
 
 /// Smallest decision record: kind + tick + player, with an empty payload (`HitscanMiss`).
 const MIN_RECORD_LEN: usize = 1 + 4 + 4;
@@ -191,9 +250,10 @@ impl RejectReason {
     }
 }
 
-/// What the server decided. Kinds 7..=9 are reserved for `DamageApplied`, `Died` and `MatchState`, which
-/// arrive with the rules that produce them (M2-1 / M3-2); reserving the codes now means those rules land
-/// without a schema bump. A v1 reader rejects them, which is the clean-rejection invariant, not a bug.
+/// What the server decided. Codes 7..=9 are reserved for `DamageApplied`, `Died` and `MatchState`, which
+/// arrive with the rules that produce them (M2-1 / M3-2). Reserving a code only keeps it from being reused;
+/// emitting one requires a [`LOG_SCHEMA_VERSION`] bump, so a schema-1 reader — which rejects them — never
+/// meets a schema-1 log it cannot read (AGENTS.md invariant 6).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RecordKind {
     /// An input intent was applied.
@@ -333,8 +393,6 @@ pub enum LogError {
     UnknownRejectReason(u8),
     /// Input ended inside a field.
     Truncated,
-    /// Bytes remained after the footer.
-    TrailingBytes,
     /// Roster size outside 1..=[`MAX_PLAYERS`].
     PlayerCount(usize),
     /// Roster not strictly ascending by id.
@@ -347,9 +405,15 @@ pub enum LogError {
     RecordCountMismatch {
         /// What the footer claimed.
         stated: u64,
-        /// What the body held.
+        /// How many complete records the body held.
         actual: u64,
     },
+    /// Footer `min_margin_q` outside `0..=`[`MARGIN_SCALE`] and not [`MARGIN_NONE`].
+    MarginOutOfRange(u32),
+    /// `trace_stride` is not 0 on a decision stream, or is 0 on a state trace.
+    TraceStride(u32),
+    /// A `HitscanHit` zone byte is not a known zone.
+    UnknownZone(u8),
     /// Footer digest disagreed with the bytes.
     DigestMismatch {
         /// What the footer claimed.
@@ -379,7 +443,6 @@ impl core::fmt::Display for LogError {
             Self::UnknownRecordKind(k) => write!(f, "unknown record kind {k}"),
             Self::UnknownRejectReason(r) => write!(f, "unknown reject reason {r}"),
             Self::Truncated => write!(f, "input ended inside a field"),
-            Self::TrailingBytes => write!(f, "bytes after the footer"),
             Self::PlayerCount(n) => write!(f, "roster of {n}, expected 1..={MAX_PLAYERS}"),
             Self::RosterNotSorted => write!(f, "roster is not strictly ascending by id"),
             Self::ScenarioName => {
@@ -395,6 +458,11 @@ impl core::fmt::Display for LogError {
                     "footer digest {stated:#018x}, bytes hash to {actual:#018x}"
                 )
             }
+            Self::MarginOutOfRange(m) => {
+                write!(f, "margin {m} is outside 0..={MARGIN_SCALE} and not none")
+            }
+            Self::TraceStride(s) => write!(f, "trace stride {s} does not fit the stream kind"),
+            Self::UnknownZone(z) => write!(f, "unknown hit zone {z}"),
             Self::TickOutOfRange(t) => write!(f, "tick {t} does not fit 32 bits"),
             Self::WrongStreamKind => write!(f, "record does not belong to this stream kind"),
         }
@@ -421,7 +489,23 @@ fn validate_header(h: &LogHeader) -> Result<(), LogError> {
     if !is_canonical_name(&h.scenario) {
         return Err(LogError::ScenarioName);
     }
-    Ok(())
+    check_stride(h.stream_kind, h.trace_stride)
+}
+
+fn check_stride(kind: StreamKind, stride: u32) -> Result<(), LogError> {
+    match (kind, stride) {
+        (StreamKind::Decisions, 0) => Ok(()),
+        (StreamKind::StateTrace, s) if s > 0 => Ok(()),
+        (_, s) => Err(LogError::TraceStride(s)),
+    }
+}
+
+fn check_margin(q: u32) -> Result<(), LogError> {
+    if q <= MARGIN_SCALE || q == MARGIN_NONE {
+        Ok(())
+    } else {
+        Err(LogError::MarginOutOfRange(q))
+    }
 }
 
 fn write_header(out: &mut Vec<u8>, h: &LogHeader) {
@@ -474,10 +558,15 @@ impl LogBuilder {
         })
     }
 
-    /// Appends a decision. Fails on a state-trace stream, or on a tick that does not fit 32 bits.
+    /// Appends a decision. Fails on a state-trace stream, or on a hit zone the schema does not define.
     pub fn push(&mut self, rec: &Record) -> Result<(), LogError> {
         if self.kind != StreamKind::Decisions {
             return Err(LogError::WrongStreamKind);
+        }
+        if let RecordKind::HitscanHit { zone, .. } = rec.kind
+            && zone >= ZONE_COUNT
+        {
+            return Err(LogError::UnknownZone(zone));
         }
         let b = &mut self.body;
         b.push(rec.kind.code());
@@ -556,8 +645,9 @@ impl LogBuilder {
     /// Records the relative margin of a float comparison the run just decided on, keeping the minimum.
     ///
     /// `relative` is clamped to `0.0..=1.0`; a non-finite value is treated as 0 (the worst case), because a
-    /// non-finite margin means the comparison was not meaningful. The quantization is one multiply and one
-    /// cast — both correctly rounded — so it is reproducible wherever the rest of the decision path is.
+    /// non-finite margin means the comparison was not meaningful. The quantization is one multiply — exact, as
+    /// the scale is a power of two — and one cast, which truncates toward zero (the safe direction for a
+    /// minimum), so it is reproducible wherever the rest of the decision path is.
     pub fn note_margin(&mut self, relative: f32) {
         let m = if relative.is_finite() {
             relative.clamp(0.0, 1.0)
@@ -708,6 +798,11 @@ pub fn decode(bytes: &[u8]) -> Result<Log, LogError> {
     }
 
     let name_len = usize::from(c.u8()?);
+    // The name must end before the fixed-width footer; a prefix claiming more is named, not read onward.
+    let header_limit = covered.len().saturating_sub(FOOTER_PREFIX_LEN);
+    if name_len > header_limit.saturating_sub(c.at) {
+        return Err(LogError::LengthOverrun);
+    }
     let name_bytes = c.take(name_len)?;
     let scenario = core::str::from_utf8(name_bytes)
         .map_err(|_| LogError::ScenarioName)?
@@ -715,6 +810,7 @@ pub fn decode(bytes: &[u8]) -> Result<Log, LogError> {
     if !is_canonical_name(&scenario) {
         return Err(LogError::ScenarioName);
     }
+    check_stride(stream_kind, trace_stride)?;
     let header_end = c.at;
 
     // The footer is fixed width and sits immediately before the digest, so it is split off the end rather
@@ -738,46 +834,46 @@ pub fn decode(bytes: &[u8]) -> Result<Log, LogError> {
         min_margin_q: fc.u32()?,
     };
     debug_assert_eq!(fc.at, covered.len());
+    check_margin(footer.min_margin_q)?;
 
-    // Reject an impossible count before allocating for it.
+    // The body is decoded to its end, independent of the stated count, so a disagreement reports the real
+    // count. Allocation is bounded by the input: never more than the body could physically hold.
     let body_len = body_end - header_end;
     let per_record = match stream_kind {
         StreamKind::Decisions => MIN_RECORD_LEN,
         StreamKind::StateTrace => SAMPLE_LEN,
     };
-    let ceiling = (body_len / per_record) as u64;
-    if footer.record_count > ceiling {
-        return Err(LogError::RecordCountMismatch {
-            stated: footer.record_count,
-            actual: ceiling,
-        });
-    }
-    let count = footer.record_count as usize;
+    let ceiling = body_len / per_record;
+    let capacity = usize::try_from(footer.record_count).map_or(ceiling, |n| n.min(ceiling));
 
-    // Bounded to the body, so a record can never read into the footer: overrunning is `Truncated`.
+    // Bounded to the body, so a record can never read into the footer: a partial record is `Truncated`.
     let mut bc = Cursor {
         bytes: &covered[header_end..body_end],
         at: 0,
     };
     let mut records = Vec::new();
     let mut samples = Vec::new();
-    match stream_kind {
+    let actual = match stream_kind {
         StreamKind::Decisions => {
-            records.reserve(count);
-            for _ in 0..count {
+            records.reserve(capacity);
+            while bc.at < bc.bytes.len() {
                 records.push(decode_record(&mut bc)?);
             }
+            records.len()
         }
         StreamKind::StateTrace => {
-            samples.reserve(count);
-            for _ in 0..count {
+            samples.reserve(capacity);
+            while bc.at < bc.bytes.len() {
                 samples.push(decode_sample(&mut bc)?);
             }
+            samples.len()
         }
-    }
-    // Every byte between header and footer must have been consumed by exactly those records.
-    if bc.at != bc.bytes.len() {
-        return Err(LogError::TrailingBytes);
+    } as u64;
+    if actual != footer.record_count {
+        return Err(LogError::RecordCountMismatch {
+            stated: footer.record_count,
+            actual,
+        });
     }
 
     let actual = digest_of(&[
@@ -850,12 +946,19 @@ fn decode_record(c: &mut Cursor<'_>) -> Result<Record, LogError> {
             weapon: c.u16()?,
             reason: c.reason()?,
         },
-        5 => RecordKind::HitscanHit {
-            target: c.u32()?,
-            zone: c.u8()?,
-            distance_mm: c.u32()?,
-            hitbox_index: c.u16()?,
-        },
+        5 => {
+            let target = c.u32()?;
+            let zone = c.u8()?;
+            if zone >= ZONE_COUNT {
+                return Err(LogError::UnknownZone(zone));
+            }
+            RecordKind::HitscanHit {
+                target,
+                zone,
+                distance_mm: c.u32()?,
+                hitbox_index: c.u16()?,
+            }
+        }
         6 => RecordKind::HitscanMiss,
         other => return Err(LogError::UnknownRecordKind(other)),
     };
@@ -1114,7 +1217,7 @@ mod tests {
         let digest = |h: &LogHeader| decode(&encode(h, &every_kind())).unwrap().digest;
         let reference = digest(&base);
         type Vary = (&'static str, fn(&mut LogHeader));
-        let vary: [Vary; 9] = [
+        let vary: [Vary; 11] = [
             ("sim_version", |h| h.sim_version += 1),
             ("protocol_version", |h| h.protocol_version += 1),
             ("data_hash", |h| h.data_hash ^= 1),
@@ -1123,6 +1226,10 @@ mod tests {
             ("tick_hz", |h| h.tick_hz += 1),
             ("tick_count", |h| h.tick_count += 1),
             ("team", |h| h.players[1].team ^= 1),
+            ("player id", |h| h.players[1].id += 1),
+            ("roster length", |h| {
+                h.players.pop();
+            }),
             ("scenario", |h| h.scenario = "open-ground-3p".to_owned()),
         ];
         for (what, mutate) in vary {
@@ -1130,6 +1237,18 @@ mod tests {
             mutate(&mut h);
             assert_ne!(digest(&h), reference, "digest ignored {what}");
         }
+
+        // Stream kind and stride need a body of the matching shape, so compare empty containers.
+        let empty = |h: &LogHeader| {
+            decode(&LogBuilder::new(h).unwrap().finish())
+                .unwrap()
+                .digest
+        };
+        let trace = header(StreamKind::StateTrace);
+        assert_ne!(empty(&base), empty(&trace), "digest ignored stream_kind");
+        let mut wider = trace.clone();
+        wider.trace_stride += 1;
+        assert_ne!(empty(&trace), empty(&wider), "digest ignored trace_stride");
     }
 
     #[test]
@@ -1157,12 +1276,28 @@ mod tests {
         for r in every_kind() {
             b.push(&r).unwrap();
         }
+        let mut margin = b.clone();
         b.set_rng_draws(1);
         assert_ne!(decode(&b.finish()).unwrap().digest, reference, "rng_draws");
+        margin.note_margin(0.5);
+        assert_ne!(
+            decode(&margin.finish()).unwrap().digest,
+            reference,
+            "min_margin_q"
+        );
     }
 
     #[test]
-    fn digest_is_fnv1a64_over_length_prefixed_parts() {
+    fn digest_is_fnv1a64_over_length_prefixed_fields() {
+        // Published FNV-1a-64 test vectors, so the hash is the standard one, not merely self-consistent.
+        assert_eq!(fnv1a(FNV_OFFSET, b""), 0xcbf2_9ce4_8422_2325);
+        assert_eq!(fnv1a(FNV_OFFSET, b"a"), 0xaf63_dc4c_8601_ec8c);
+        assert_eq!(fnv1a(FNV_OFFSET, b"foobar"), 0x8594_4171_f739_67e8);
+        // The construction: each part is preceded by its length as a little-endian u64.
+        let mut by_hand = fnv1a(FNV_OFFSET, &2u64.to_le_bytes());
+        by_hand = fnv1a(by_hand, b"ab");
+        by_hand = fnv1a(by_hand, &0u64.to_le_bytes());
+        assert_eq!(digest_of(&[b"ab", b""]), by_hand);
         assert_eq!(digest_of(&[]), FNV_OFFSET);
         // Length prefixes mean a part boundary cannot be moved silently.
         assert_ne!(digest_of(&[b"ab", b"c"]), digest_of(&[b"a", b"bc"]));
@@ -1316,42 +1451,230 @@ mod tests {
         );
         assert_eq!(decode(&bytes), Err(LogError::UnknownRejectReason(77)));
 
-        // A roster that is only unsorted on the wire (the builder would have refused it).
-        let mut unsorted = h.clone();
-        unsorted.players = vec![PlayerSlot { id: 1, team: 0 }, PlayerSlot { id: 4, team: 0 }];
-        let mut head = Vec::new();
-        write_header(&mut head, &unsorted);
-        let swap_at = MAGIC.len() + 2 + 1 + 1 + 4 + 4 + 8 + 4 + 8 + 8 + 4 + 4 + 1;
-        head[swap_at..swap_at + 4].copy_from_slice(&4u32.to_le_bytes());
-        head[swap_at + 5..swap_at + 9].copy_from_slice(&1u32.to_le_bytes());
-        let mut prefix = Vec::new();
-        prefix.extend_from_slice(&FOOTER_MAGIC);
-        prefix.extend_from_slice(&0u64.to_le_bytes());
-        prefix.extend_from_slice(&0u64.to_le_bytes());
-        prefix.extend_from_slice(&MARGIN_NONE.to_le_bytes());
-        let digest = digest_of(&[&head, &[], &prefix]);
-        let mut bytes = head;
-        bytes.extend_from_slice(&prefix);
-        bytes.extend_from_slice(&digest.to_le_bytes());
-        assert_eq!(decode(&bytes), Err(LogError::RosterNotSorted));
-
-        // Truncation anywhere fails, and never with a partial log.
-        for cut in [0, 1, 8, 12, 40, good.len() - 9, good.len() - 1] {
-            assert!(
-                decode(&good[..cut]).is_err(),
-                "a log cut at {cut} was accepted"
+        // Headers the builder refuses, written straight to the wire and sealed, so the decoder's own checks
+        // are what reject them. `write_header` does not validate.
+        let none = Footer {
+            record_count: 0,
+            rng_draws: 0,
+            min_margin_q: MARGIN_NONE,
+        };
+        let on_wire = |mutate: &dyn Fn(&mut LogHeader)| {
+            let mut bad = h.clone();
+            mutate(&mut bad);
+            decode(&sealed(&bad, &[], none))
+        };
+        let roster = |ids: &[PlayerId]| {
+            on_wire(&|bad: &mut LogHeader| {
+                bad.players = ids.iter().map(|&id| PlayerSlot { id, team: 0 }).collect();
+            })
+        };
+        assert_eq!(roster(&[4, 1]), Err(LogError::RosterNotSorted));
+        assert_eq!(
+            roster(&[1, 1]),
+            Err(LogError::RosterNotSorted),
+            "duplicate id"
+        );
+        assert_eq!(roster(&[]), Err(LogError::PlayerCount(0)));
+        let nine: Vec<PlayerId> = (0..=MAX_PLAYERS as PlayerId).collect();
+        assert_eq!(roster(&nine), Err(LogError::PlayerCount(MAX_PLAYERS + 1)));
+        for name in ["Open-Ground", "../escape", ""] {
+            assert_eq!(
+                on_wire(&|bad: &mut LogHeader| bad.scenario = name.to_owned()),
+                Err(LogError::ScenarioName),
+                "{name:?}"
             );
+        }
+        assert_eq!(
+            on_wire(&|bad: &mut LogHeader| bad.trace_stride = 5),
+            Err(LogError::TraceStride(5))
+        );
+        assert_eq!(
+            on_wire(&|bad: &mut LogHeader| {
+                bad.stream_kind = StreamKind::StateTrace;
+                bad.trace_stride = 0;
+            }),
+            Err(LogError::TraceStride(0))
+        );
+
+        // A name length that runs past the end of the header region is named, not read into the footer.
+        let mut overrun = sealed(&h, &[], none);
+        let name_len_at = 57 + 5 * h.players.len();
+        assert_eq!(usize::from(overrun[name_len_at]), h.scenario.len());
+        overrun[name_len_at] = 64;
+        assert_eq!(decode(&overrun), Err(LogError::LengthOverrun));
+
+        // Footer margin outside the quantized range and not "none".
+        for q in [MARGIN_SCALE + 1, u32::MAX - 1] {
+            let bytes = sealed(
+                &h,
+                &[],
+                Footer {
+                    min_margin_q: q,
+                    ..none
+                },
+            );
+            assert_eq!(decode(&bytes), Err(LogError::MarginOutOfRange(q)));
+        }
+
+        // A hit zone the schema does not define.
+        let mut body = body_of(&[Record {
+            tick: 0,
+            player: 1,
+            kind: RecordKind::HitscanHit {
+                target: 4,
+                zone: 0,
+                distance_mm: 1,
+                hitbox_index: 0,
+            },
+        }]);
+        body[MIN_RECORD_LEN + 4] = ZONE_COUNT;
+        let bytes = sealed(
+            &h,
+            &body,
+            Footer {
+                record_count: 1,
+                ..none
+            },
+        );
+        assert_eq!(decode(&bytes), Err(LogError::UnknownZone(ZONE_COUNT)));
+
+        // Truncation anywhere fails with a named error, never a partial log. Cutting the end shifts the
+        // fixed-width footer, so the reader finds no footer magic where it must be.
+        for (cut, expected) in [
+            (0, LogError::Truncated),
+            (1, LogError::Truncated),
+            (8, LogError::Truncated),
+            (12, LogError::Truncated),
+            (40, LogError::Truncated),
+            (good.len() - 9, LogError::BadFooterMagic),
+            (good.len() - 1, LogError::BadFooterMagic),
+        ] {
+            assert_eq!(decode(&good[..cut]), Err(expected), "cut at {cut}");
         }
 
         // Missing footer magic where the fixed-width footer must be.
         let mut no_footer = good.clone();
         let magic_at = good.len() - 8 - FOOTER_PREFIX_LEN;
         no_footer[magic_at] = b'X';
-        assert!(matches!(
-            decode(&no_footer),
-            Err(LogError::BadFooterMagic | LogError::DigestMismatch { .. })
-        ));
+        assert_eq!(decode(&no_footer), Err(LogError::BadFooterMagic));
     }
+
+    #[test]
+    fn zone_codes_match_the_hitscan_zones() {
+        use crate::hitscan::Zone;
+        assert_eq!(Zone::Head as u8, 0);
+        assert_eq!(Zone::Body as u8, 1);
+        assert_eq!(Zone::Limb as u8, 2);
+        assert_eq!(ZONE_COUNT, 3);
+        let mut b = LogBuilder::new(&header(StreamKind::Decisions)).unwrap();
+        let hit = |zone| Record {
+            tick: 0,
+            player: 1,
+            kind: RecordKind::HitscanHit {
+                target: 4,
+                zone,
+                distance_mm: 0,
+                hitbox_index: 0,
+            },
+        };
+        assert_eq!(b.push(&hit(2)), Ok(()));
+        assert_eq!(b.push(&hit(3)), Err(LogError::UnknownZone(3)));
+    }
+
+    /// The documented layout, byte for byte. Encoder and decoder changing together cannot hide a format
+    /// change from this test: the expected bytes are written out from the module's layout table.
+    #[test]
+    fn golden_vector_matches_the_documented_bytes() {
+        let h = LogHeader {
+            stream_kind: StreamKind::Decisions,
+            sim_version: 1,
+            protocol_version: 2,
+            data_hash: 0x0102_0304_0506_0708,
+            tick_hz: 60,
+            seed: 9,
+            recording_digest: 0x1112_1314_1516_1718,
+            tick_count: 3,
+            trace_stride: 0,
+            players: vec![PlayerSlot { id: 5, team: 1 }],
+            scenario: "g".to_owned(),
+        };
+        let mut b = LogBuilder::new(&h).unwrap();
+        b.push(&Record {
+            tick: 2,
+            player: 5,
+            kind: RecordKind::IntentAccepted {
+                intent_tick: 1,
+                wish_x: -1,
+                wish_z: 256,
+                flags: 3,
+            },
+        })
+        .unwrap();
+        b.push(&Record {
+            tick: 2,
+            player: 5,
+            kind: RecordKind::HitscanHit {
+                target: 7,
+                zone: 0,
+                distance_mm: 1000,
+                hitbox_index: 1,
+            },
+        })
+        .unwrap();
+        b.note_margin(0.5);
+        let bytes = b.finish();
+
+        #[rustfmt::skip]
+        let expected_covered: &[u8] = &[
+            b'S', b'T', b'R', b'K', b'-', b'L', b'O', b'G', // magic
+            0x01, 0x00,                                     // schema version 1
+            0x00,                                           // stream kind: decisions
+            0x00,                                           // reserved
+            0x01, 0x00, 0x00, 0x00,                         // sim_version
+            0x02, 0x00, 0x00, 0x00,                         // protocol_version
+            0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01, // data_hash
+            0x3c, 0x00, 0x00, 0x00,                         // tick_hz 60
+            0x09, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // seed
+            0x18, 0x17, 0x16, 0x15, 0x14, 0x13, 0x12, 0x11, // recording_digest
+            0x03, 0x00, 0x00, 0x00,                         // tick_count
+            0x00, 0x00, 0x00, 0x00,                         // trace_stride
+            0x01,                                           // roster length
+            0x05, 0x00, 0x00, 0x00, 0x01,                   // player 5, team 1
+            0x01, b'g',                                     // scenario "g"
+            // IntentAccepted: kind, tick, player, intent_tick, wish_x -1, wish_z 256, flags
+            0x00, 0x02, 0x00, 0x00, 0x00, 0x05, 0x00, 0x00, 0x00,
+            0x01, 0x00, 0x00, 0x00, 0xff, 0xff, 0x00, 0x01, 0x03,
+            // HitscanHit: kind, tick, player, target 7, zone head, distance 1000 mm, hitbox 1
+            0x05, 0x02, 0x00, 0x00, 0x00, 0x05, 0x00, 0x00, 0x00,
+            0x07, 0x00, 0x00, 0x00, 0x00, 0xe8, 0x03, 0x00, 0x00, 0x01, 0x00,
+            b'E', b'N', b'D', b'L',                         // footer magic
+            0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // record_count
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // rng_draws
+            0x00, 0x00, 0x80, 0x00,                         // min_margin_q = 0.5 * 2^24
+        ];
+        let (covered, digest) = bytes.split_at(bytes.len() - 8);
+        assert_eq!(covered, expected_covered);
+        assert_eq!(covered.len(), 57 + 5 + 2 + 18 + 20 + FOOTER_PREFIX_LEN);
+        // Pinned: any change to the construction or to a byte above moves this value.
+        assert_eq!(
+            u64::from_le_bytes(digest.try_into().unwrap()),
+            GOLDEN_DIGEST,
+            "digest {:#018x}",
+            u64::from_le_bytes(digest.try_into().unwrap())
+        );
+        let header_end = 57 + 5 + 2;
+        let body_end = header_end + 18 + 20;
+        assert_eq!(
+            GOLDEN_DIGEST,
+            digest_of(&[
+                &covered[..header_end],
+                &covered[header_end..body_end],
+                &covered[body_end..],
+            ])
+        );
+    }
+
+    const GOLDEN_DIGEST: u64 = 0x9727_2eab_cac0_d92d;
 
     #[test]
     fn a_record_count_that_disagrees_with_the_body_is_rejected() {
@@ -1372,18 +1695,26 @@ mod tests {
             decode(&bytes)
         };
         assert!(with_count(n).is_ok());
-        // Too few: the body is not fully consumed.
-        assert_eq!(with_count(n - 1), Err(LogError::TrailingBytes));
-        // Too many, but still arithmetically possible: decoding runs off the body.
-        assert_eq!(with_count(n + 1), Err(LogError::Truncated));
-        // Absurd: refused before any allocation, naming the ceiling the body allows.
-        assert!(matches!(
-            with_count(u64::MAX),
-            Err(LogError::RecordCountMismatch {
-                stated: u64::MAX,
-                ..
-            })
-        ));
+        // Every disagreement names both the stated and the real count, in either direction.
+        for stated in [0, n - 1, n + 1, u64::MAX] {
+            assert_eq!(
+                with_count(stated),
+                Err(LogError::RecordCountMismatch { stated, actual: n })
+            );
+        }
+        // A body that ends inside a record is truncated, whatever the footer says.
+        let mut cut = body.clone();
+        cut.pop();
+        let bytes = sealed(
+            &h,
+            &cut,
+            Footer {
+                record_count: n,
+                rng_draws: 0,
+                min_margin_q: MARGIN_NONE,
+            },
+        );
+        assert_eq!(decode(&bytes), Err(LogError::Truncated));
     }
 
     #[test]
@@ -1425,6 +1756,29 @@ mod tests {
         }
     }
 
+    proptest::proptest! {
+        // AC-1: the hostile case. A header and footer that pass every check and a correct digest, around an
+        // arbitrary body and an arbitrary stated count, so the record decoder itself faces the bytes. Plus
+        // fully arbitrary input. Either way: a named error or a log, never a panic or a huge allocation.
+        #[test]
+        fn prop_decode_never_panics_on_arbitrary_bytes(
+            body in proptest::collection::vec(proptest::prelude::any::<u8>(), 0..512),
+            record_count in proptest::prelude::any::<u64>(),
+            min_margin_q in proptest::prelude::any::<u32>(),
+            trace in proptest::prelude::any::<bool>(),
+            raw in proptest::collection::vec(proptest::prelude::any::<u8>(), 0..256),
+        ) {
+            let h = header(if trace { StreamKind::StateTrace } else { StreamKind::Decisions });
+            let bytes = sealed(&h, &body, Footer { record_count, rng_draws: 0, min_margin_q });
+            if let Ok(log) = decode(&bytes) {
+                let n = log.records.len() + log.samples.len();
+                proptest::prop_assert_eq!(n as u64, record_count);
+                proptest::prop_assert!(n <= body.len() / MIN_RECORD_LEN);
+            }
+            let _ = decode(&raw);
+        }
+    }
+
     #[test]
     fn ticks_beyond_32_bits_are_refused_not_wrapped() {
         assert_eq!(tick32(0), Ok(0));
@@ -1445,7 +1799,6 @@ mod tests {
             LogError::UnknownRecordKind(7),
             LogError::UnknownRejectReason(9),
             LogError::Truncated,
-            LogError::TrailingBytes,
             LogError::PlayerCount(0),
             LogError::RosterNotSorted,
             LogError::ScenarioName,
@@ -1460,6 +1813,9 @@ mod tests {
             },
             LogError::TickOutOfRange(1 << 40),
             LogError::WrongStreamKind,
+            LogError::MarginOutOfRange(u32::MAX - 1),
+            LogError::TraceStride(0),
+            LogError::UnknownZone(3),
         ] {
             assert!(!e.to_string().is_empty(), "{e:?} has no message");
         }
