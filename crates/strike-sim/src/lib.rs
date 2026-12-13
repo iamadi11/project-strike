@@ -3,6 +3,7 @@
 //! Everything here is plain Rust so it is unit-testable in milliseconds and reusable by any engine
 //! (ADR-0001 engine hedge).
 
+pub mod eventlog;
 pub mod hitscan;
 pub mod movement;
 pub mod weapon;
