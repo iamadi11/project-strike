@@ -22,7 +22,11 @@ requirements:
             seed, input-recording digest, stream kind, the player roster in ascending `PlayerId`, and a
             length-prefixed scenario name of 1..=64 of [a-z0-9_-] — and a footer with record count, rng draw
             count and an FNV-1a-64 digest over everything before it (as three length-prefixed parts — header, body,
-            footer prefix); every field is a fixed-width
+            footer prefix). That full list is the decision log's. The input recording carries the subset that
+            applies to it — magic `STRK-REC`, schema version, `SIM_VERSION`, `PROTOCOL_VERSION`, data hash,
+            `TICK_HZ`, seed, tick count, roster and scenario name, and a footer of intent count and digest —
+            and omits stream kind (it has one stream), recording digest (it *is* that digest) and rng draw count
+            (it draws none). In both, every field is a fixed-width
             little-endian integer, a bool or a length-prefixed byte string, and the decision stream contains
             no floating-point field at all; and decoding fails with a named error, never a guess or a panic,
             on a bad magic, an unknown schema version, a truncated body, an unknown record kind, a record
@@ -88,7 +92,8 @@ requirements:
             pass/fail tolerance (ADR-0015 level P2)
     - id: AC-7
       given: a decision whose outcome rests on an f32 comparison — hit vs miss at `max_range`, zone choice at
-             equal distance, grounded vs airborne, the fire gate, the damage-falloff segment — or on
+             equal distance, grounded vs airborne, the damage-falloff segment (not the fire gate, which
+             compares integer ticks and so carries no margin) — or on
              quantizing an f32 into an integer log field (hit distance in millimetres, damage in centi-HP)
       when: the driver takes it
       then: the driver records the relative margin of that comparison, the log footer carries the minimum over
@@ -338,12 +343,18 @@ delivery:
     - id: PR-1b
       title: "feat(sim): fixed-point input recording format"
       owns: [crates/strike-sim]
-      acs: ["AC-1 (recording half)", AC-3, AC-9]
-      size_estimate_lines: 500
+      acs: ["AC-1 (recording half)", "AC-3 (recording-module tripwire only)", "AC-9 (header check)"]
+      size_estimate_lines: 1370
+      note: >-
+        Over the ~800-line guideline: recording.rs is 387 lines of code, 181 of docs (the layout table and the
+        live-server quantization rule) and 604 of tests (golden vector, two property tests, the named
+        malformed cases); the rest moves eventlog's roster/name codec into shared helpers.
+        Also amends AC-1 to state what the recording carries, and narrows AC-7 to exclude the integer fire
+        gate (a correction found in PR-1a's review).
     - id: PR-2
       title: "feat(sim): engine-free match driver, analytic collider, boundary margins"
       owns: [crates/strike-sim]
-      acs: [AC-2, AC-4, AC-7, AC-9]
+      acs: [AC-2, AC-3, AC-4, AC-7, AC-9]
       size_estimate_lines: 750
     - id: PR-3
       title: "feat(lab): parity comparison tool + reference replay leg + parity scenarios"
@@ -355,7 +366,11 @@ delivery:
       owns: [crates/strike-game, apps/server]
       acs: [AC-8, "AC-5 leg (b)"]
       size_estimate_lines: 500
-      note: Bevy-heavy; build alone (one Bevy build at a time, shared CARGO_TARGET_DIR)
+      note: >-
+        Bevy-heavy; build alone (one Bevy build at a time, shared CARGO_TARGET_DIR). The live server must
+        quantize every intent on receipt with strike_sim::recording and simulate the dequantized value, so a
+        live match and the replay of its recording simulate identical inputs (invariant 1; see the
+        recording module docs — quantization is lossy and clamps per component).
     - id: PR-5
       title: "feat(client): PC-host and phone-host parity mode + device procedure + spike report"
       owns: [crates/strike-client, apps/desktop, apps/mobile, docs/TESTING.md, reports/spikes]
