@@ -118,10 +118,10 @@ const MIN_RECORD_LEN: usize = 1 + 4 + 4;
 /// A state sample: tick + player + nine words.
 const SAMPLE_LEN: usize = 4 + 4 + 9 * 4;
 
-const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+pub(crate) const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
 const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
 
-fn fnv1a(mut h: u64, bytes: &[u8]) -> u64 {
+pub(crate) fn fnv1a(mut h: u64, bytes: &[u8]) -> u64 {
     for &b in bytes {
         h ^= u64::from(b);
         h = h.wrapping_mul(FNV_PRIME);
@@ -374,7 +374,8 @@ pub struct Log {
     pub digest: u64,
 }
 
-/// Why a log could not be written or read. Every variant names one condition — nothing is guessed.
+/// Why a STRK artifact — a decision log or an input recording (`crate::recording`) — could not be written or
+/// read. Every variant names one condition; nothing is guessed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LogError {
     /// Container magic missing or wrong.
@@ -414,6 +415,26 @@ pub enum LogError {
     TraceStride(u32),
     /// A `HitscanHit` zone byte is not a known zone.
     UnknownZone(u8),
+    /// Recording: intent-kind byte is not a known kind.
+    UnknownIntentKind(u8),
+    /// Recording: a move intent set flag bits this schema does not define.
+    IntentFlags(u8),
+    /// Recording: intents are not in non-decreasing server-tick order.
+    IntentOutOfOrder {
+        /// The earlier entry's server tick.
+        previous: u32,
+        /// The later entry's server tick.
+        next: u32,
+    },
+    /// Recording: an intent names a player the roster does not hold.
+    PlayerNotInRoster(PlayerId),
+    /// Recording: an intent arrives on a tick at or after the end of the recording.
+    IntentAfterEnd {
+        /// The intent's server tick.
+        server_tick: u32,
+        /// The recording's tick count.
+        tick_count: u32,
+    },
     /// Footer digest disagreed with the bytes.
     DigestMismatch {
         /// What the footer claimed.
@@ -463,6 +484,19 @@ impl core::fmt::Display for LogError {
             }
             Self::TraceStride(s) => write!(f, "trace stride {s} does not fit the stream kind"),
             Self::UnknownZone(z) => write!(f, "unknown hit zone {z}"),
+            Self::UnknownIntentKind(k) => write!(f, "unknown intent kind {k}"),
+            Self::IntentFlags(b) => write!(f, "intent flags {b:#04x} set undefined bits"),
+            Self::IntentOutOfOrder { previous, next } => {
+                write!(f, "intent at tick {next} follows one at tick {previous}")
+            }
+            Self::PlayerNotInRoster(p) => write!(f, "player {p} is not in the roster"),
+            Self::IntentAfterEnd {
+                server_tick,
+                tick_count,
+            } => write!(
+                f,
+                "intent at tick {server_tick} is past the recording's {tick_count} ticks"
+            ),
             Self::TickOutOfRange(t) => write!(f, "tick {t} does not fit 32 bits"),
             Self::WrongStreamKind => write!(f, "record does not belong to this stream kind"),
         }
@@ -480,16 +514,68 @@ pub fn is_canonical_name(name: &str) -> bool {
 }
 
 fn validate_header(h: &LogHeader) -> Result<(), LogError> {
-    if !(1..=MAX_PLAYERS).contains(&h.players.len()) {
-        return Err(LogError::PlayerCount(h.players.len()));
+    validate_roster_and_name(&h.players, &h.scenario)?;
+    check_stride(h.stream_kind, h.trace_stride)
+}
+
+/// Roster and scenario-name rules shared by every STRK artifact (the decision log and the input recording).
+pub(crate) fn validate_roster_and_name(players: &[PlayerSlot], name: &str) -> Result<(), LogError> {
+    if !(1..=MAX_PLAYERS).contains(&players.len()) {
+        return Err(LogError::PlayerCount(players.len()));
     }
-    if h.players.windows(2).any(|w| w[0].id >= w[1].id) {
+    if players.windows(2).any(|w| w[0].id >= w[1].id) {
         return Err(LogError::RosterNotSorted);
     }
-    if !is_canonical_name(&h.scenario) {
+    if !is_canonical_name(name) {
         return Err(LogError::ScenarioName);
     }
-    check_stride(h.stream_kind, h.trace_stride)
+    Ok(())
+}
+
+/// Writes the roster and scenario name in the shared layout. Callers validate first; this does not.
+pub(crate) fn write_roster_and_name(out: &mut Vec<u8>, players: &[PlayerSlot], name: &str) {
+    out.push(players.len() as u8);
+    for p in players {
+        out.extend_from_slice(&p.id.to_le_bytes());
+        out.push(p.team);
+    }
+    out.push(name.len() as u8);
+    out.extend_from_slice(name.as_bytes());
+}
+
+/// Reads a roster and scenario name, rejecting what [`validate_roster_and_name`] would. `header_limit` is
+/// where the fixed-width footer starts: a name length running past it is [`LogError::LengthOverrun`].
+pub(crate) fn read_roster_and_name(
+    c: &mut Cursor<'_>,
+    header_limit: usize,
+) -> Result<(Vec<PlayerSlot>, String), LogError> {
+    let player_count = usize::from(c.u8()?);
+    if !(1..=MAX_PLAYERS).contains(&player_count) {
+        return Err(LogError::PlayerCount(player_count));
+    }
+    let mut players = Vec::with_capacity(player_count);
+    for _ in 0..player_count {
+        let id = c.u32()?;
+        let team = c.u8()?;
+        players.push(PlayerSlot { id, team });
+    }
+    if players.windows(2).any(|w| w[0].id >= w[1].id) {
+        return Err(LogError::RosterNotSorted);
+    }
+
+    let name_len = usize::from(c.u8()?);
+    // The name must end before the fixed-width footer; a prefix claiming more is named, not read onward.
+    if name_len > header_limit.saturating_sub(c.at) {
+        return Err(LogError::LengthOverrun);
+    }
+    let name_bytes = c.take(name_len)?;
+    let scenario = core::str::from_utf8(name_bytes)
+        .map_err(|_| LogError::ScenarioName)?
+        .to_owned();
+    if !is_canonical_name(&scenario) {
+        return Err(LogError::ScenarioName);
+    }
+    Ok((players, scenario))
 }
 
 fn check_stride(kind: StreamKind, stride: u32) -> Result<(), LogError> {
@@ -521,13 +607,7 @@ fn write_header(out: &mut Vec<u8>, h: &LogHeader) {
     out.extend_from_slice(&h.recording_digest.to_le_bytes());
     out.extend_from_slice(&h.tick_count.to_le_bytes());
     out.extend_from_slice(&h.trace_stride.to_le_bytes());
-    out.push(h.players.len() as u8);
-    for p in &h.players {
-        out.extend_from_slice(&p.id.to_le_bytes());
-        out.push(p.team);
-    }
-    out.push(h.scenario.len() as u8);
-    out.extend_from_slice(h.scenario.as_bytes());
+    write_roster_and_name(out, &h.players, &h.scenario);
 }
 
 /// Builds a container record by record. Pure computation into memory: the caller owns the bytes and does any
@@ -705,40 +785,42 @@ pub fn tick32(tick: Tick) -> Result<u32, LogError> {
     u32::try_from(tick).map_err(|_| LogError::TickOutOfRange(tick))
 }
 
-struct Cursor<'a> {
-    bytes: &'a [u8],
-    at: usize,
+/// Bounds-checked little-endian reader over one region of an artifact. Every read is a named error, never a
+/// panic, so hostile input cannot crash a decoder.
+pub(crate) struct Cursor<'a> {
+    pub(crate) bytes: &'a [u8],
+    pub(crate) at: usize,
 }
 
 impl<'a> Cursor<'a> {
-    fn take(&mut self, n: usize) -> Result<&'a [u8], LogError> {
+    pub(crate) fn take(&mut self, n: usize) -> Result<&'a [u8], LogError> {
         let end = self.at.checked_add(n).ok_or(LogError::LengthOverrun)?;
         let slice = self.bytes.get(self.at..end).ok_or(LogError::Truncated)?;
         self.at = end;
         Ok(slice)
     }
 
-    fn u8(&mut self) -> Result<u8, LogError> {
+    pub(crate) fn u8(&mut self) -> Result<u8, LogError> {
         Ok(self.take(1)?[0])
     }
 
-    fn u16(&mut self) -> Result<u16, LogError> {
+    pub(crate) fn u16(&mut self) -> Result<u16, LogError> {
         Ok(u16::from_le_bytes(self.take(2)?.try_into().unwrap()))
     }
 
-    fn u32(&mut self) -> Result<u32, LogError> {
+    pub(crate) fn u32(&mut self) -> Result<u32, LogError> {
         Ok(u32::from_le_bytes(self.take(4)?.try_into().unwrap()))
     }
 
-    fn i32(&mut self) -> Result<i32, LogError> {
+    pub(crate) fn i32(&mut self) -> Result<i32, LogError> {
         Ok(i32::from_le_bytes(self.take(4)?.try_into().unwrap()))
     }
 
-    fn i16(&mut self) -> Result<i16, LogError> {
+    pub(crate) fn i16(&mut self) -> Result<i16, LogError> {
         Ok(i16::from_le_bytes(self.take(2)?.try_into().unwrap()))
     }
 
-    fn u64(&mut self) -> Result<u64, LogError> {
+    pub(crate) fn u64(&mut self) -> Result<u64, LogError> {
         Ok(u64::from_le_bytes(self.take(8)?.try_into().unwrap()))
     }
 
@@ -783,33 +865,8 @@ pub fn decode(bytes: &[u8]) -> Result<Log, LogError> {
     let tick_count = c.u32()?;
     let trace_stride = c.u32()?;
 
-    let player_count = usize::from(c.u8()?);
-    if !(1..=MAX_PLAYERS).contains(&player_count) {
-        return Err(LogError::PlayerCount(player_count));
-    }
-    let mut players = Vec::with_capacity(player_count);
-    for _ in 0..player_count {
-        let id = c.u32()?;
-        let team = c.u8()?;
-        players.push(PlayerSlot { id, team });
-    }
-    if players.windows(2).any(|w| w[0].id >= w[1].id) {
-        return Err(LogError::RosterNotSorted);
-    }
-
-    let name_len = usize::from(c.u8()?);
-    // The name must end before the fixed-width footer; a prefix claiming more is named, not read onward.
-    let header_limit = covered.len().saturating_sub(FOOTER_PREFIX_LEN);
-    if name_len > header_limit.saturating_sub(c.at) {
-        return Err(LogError::LengthOverrun);
-    }
-    let name_bytes = c.take(name_len)?;
-    let scenario = core::str::from_utf8(name_bytes)
-        .map_err(|_| LogError::ScenarioName)?
-        .to_owned();
-    if !is_canonical_name(&scenario) {
-        return Err(LogError::ScenarioName);
-    }
+    let (players, scenario) =
+        read_roster_and_name(&mut c, covered.len().saturating_sub(FOOTER_PREFIX_LEN))?;
     check_stride(stream_kind, trace_stride)?;
     let header_end = c.at;
 
@@ -1816,6 +1873,17 @@ mod tests {
             LogError::MarginOutOfRange(u32::MAX - 1),
             LogError::TraceStride(0),
             LogError::UnknownZone(3),
+            LogError::UnknownIntentKind(3),
+            LogError::IntentFlags(0x80),
+            LogError::IntentOutOfOrder {
+                previous: 2,
+                next: 1,
+            },
+            LogError::PlayerNotInRoster(9),
+            LogError::IntentAfterEnd {
+                server_tick: 5,
+                tick_count: 5,
+            },
         ] {
             assert!(!e.to_string().is_empty(), "{e:?} has no message");
         }

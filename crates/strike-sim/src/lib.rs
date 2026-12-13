@@ -6,6 +6,7 @@
 pub mod eventlog;
 pub mod hitscan;
 pub mod movement;
+pub mod recording;
 pub mod weapon;
 
 /// Version of the simulation rules. Bump when gameplay-visible rules change.
