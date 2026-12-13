@@ -46,7 +46,10 @@ requirements:
       then: >-
             it finds no `sin cos tan asin acos atan atan2 exp exp2 ln log log2 log10 powf powi hypot cbrt
             mul_add` call, no `HashMap`/`HashSet`/`DefaultHasher`/`RandomState`, no `SystemTime`/`Instant`,
-            no `std::fs`/`std::net`/`std::env`, and no `f32::EPSILON`-style ad-hoc tolerance in a decision;
+            no `std::fs`/`std::net`/`std::env`, and no `f32::EPSILON`-style ad-hoc tolerance in a decision
+            whose margin is not recorded (the one existing case, hitscan's near-parallel capsule guard
+            `qa <= f32::EPSILON`, is kept unchanged — changing it would change hit rules — and reports its
+            margin under AC-7, so a replay landing on it is flagged rather than silently trusted);
             and the crate's dependency list is empty or a subset of {glam, serde, rand_chacha}
             (tools/ci/check_boundaries.py).
             (Honest scope: a source scan is a blunt instrument. It cannot see a transcendental reached through
@@ -226,7 +229,9 @@ quality:
       - strike-sim::driver::tests::digest_changes_with_seed_data_hash_and_versions — AC-2
       - strike-sim::driver::tests::records_are_ordered_by_player_then_recording_order — AC-2
       - strike-sim::driver::tests::no_transcendental_or_nondeterministic_api_in_the_decision_path — AC-3
-      - strike-sim::driver::tests::movement_and_hitscan_match_golden_f32_bit_patterns — AC-3, AC-5
+      - strike-sim::tests::movement_and_hitscan_match_golden_f32_bit_patterns — AC-3, AC-5
+        # AC-5 evidence only once it runs on a second ISA (aarch64): until then it pins the rules' bits on
+        # x86-64, and a cross-ISA run is "not executed"
         # the cheapest cross-ISA detector: `cargo test -p strike-sim --target aarch64-*` fails here long
         # before a whole match is replayed, and it needs no device-side app
       - strike-sim::recording::tests::fixed_point_aim_decodes_without_trigonometry — AC-3
@@ -244,6 +249,10 @@ quality:
       - strike-sim::collider::tests::boxes_are_pillars_and_zero_is_canonical — AC-5
       - strike-sim::collider::tests::invalid_ground_is_refused — AC-5
       - strike-sim::tests::relative_margin_is_scaled_symmetric_and_worst_case_on_nonsense — AC-7
+      - strike-sim::hitscan::tests::raycast_margin_covers_every_deciding_comparison — AC-7
+      - strike-sim::hitscan::tests::adjacent_muzzles_that_disagree_both_report_a_tiny_margin — AC-7
+      - strike-sim::hitscan::tests::a_rim_flip_that_changes_the_winner_is_flagged — AC-7
+      - strike-sim::hitscan::tests::a_near_axial_capsule_flip_is_flagged — AC-7
       - strike-lab::parity::tests::identical_logs_compare_equal — AC-10
       - strike-lab::parity::tests::first_difference_is_named_with_tick_kind_and_field — AC-10
       - strike-lab::parity::tests::boundary_unsafe_is_distinct_from_parity_failure — AC-7, AC-10
@@ -365,14 +374,27 @@ delivery:
         Split out of PR-2 so the driver PR stays reviewable. Defines `strike_sim::relative_margin`
         (|a - b| / max(|a|, |b|, 1)), the margin every float decision reports, and the collider whose
         footprint decisions are the first to report it.
-    - id: PR-2b
+    - id: PR-2b1
+      title: "feat(sim): hitscan decision margins and golden f32 bit patterns"
+      owns: [crates/strike-sim]
+      acs: ["AC-3 (golden bits, parallel-guard wording)", "AC-5 (golden bits)", "AC-7 (hitscan margins)"]
+      size_estimate_lines: 800
+      note: >-
+        Split out of PR-2b. `hitscan::raycast_with_margin` returns the hit plus the smallest relative margin
+        of every comparison that could have changed it (the muzzle-inside test, grazes, range, nearest-hit
+        choice, the near-parallel guard); `raycast` is unchanged in result. The golden test pins the f32 bits of a 90-tick movement
+        script and six shots (head, body side, off-centre grazes, a miss), so an arithmetic or rule change fails a
+        unit test; it becomes a cross-ISA detector once run on aarch64. Also amends AC-3 to allow the existing
+        near-parallel guard because its margin is now recorded (owner visibility: this loosens AC-3's text).
+    - id: PR-2b2
       title: "feat(sim): engine-free match driver with intent revalidation and boundary margins"
       owns: [crates/strike-sim]
       acs: [AC-2, AC-3, AC-4, AC-7, AC-9]
       size_estimate_lines: 900
       note: >-
         Routes the collider into movement::step (completing PR-2a's part of AC-5). The crate-wide AC-3 scan
-        must cover lib.rs (relative_margin) as well as every module, not just the driver.
+        must cover lib.rs (relative_margin) as well as every module, not just the driver, and carries one
+        named allow-entry: hitscan.rs `qa <= f32::EPSILON` (the scan cannot see that its margin is recorded).
     - id: PR-3
       title: "feat(lab): parity comparison tool + reference replay leg + parity scenarios"
       owns: [crates/strike-lab]
