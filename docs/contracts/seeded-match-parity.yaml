@@ -239,6 +239,11 @@ quality:
       - strike-sim::driver::tests::tick_count_equals_the_recording_and_state_is_only_driver_written — AC-8
       - strike-sim::driver::tests::a_mismatched_recording_header_is_refused_before_the_match — AC-9
       - strike-sim::collider::tests::analytic_ground_is_exact_and_uses_no_transcendental — AC-3, AC-5
+      - strike-sim::collider::tests::the_footprint_margin_tracks_the_nearest_deciding_edge — AC-7
+      - strike-sim::collider::tests::only_decisions_that_could_change_the_height_count — AC-7
+      - strike-sim::collider::tests::boxes_are_pillars_and_zero_is_canonical — AC-5
+      - strike-sim::collider::tests::invalid_ground_is_refused — AC-5
+      - strike-sim::tests::relative_margin_is_scaled_symmetric_and_worst_case_on_nonsense — AC-7
       - strike-lab::parity::tests::identical_logs_compare_equal — AC-10
       - strike-lab::parity::tests::first_difference_is_named_with_tick_kind_and_field — AC-10
       - strike-lab::parity::tests::boundary_unsafe_is_distinct_from_parity_failure — AC-7, AC-10
@@ -351,11 +356,23 @@ delivery:
         malformed cases); the rest moves eventlog's roster/name codec into shared helpers.
         Also amends AC-1 to state what the recording carries, and narrows AC-7 to exclude the integer fire
         gate (a correction found in PR-1a's review).
-    - id: PR-2
-      title: "feat(sim): engine-free match driver, analytic collider, boundary margins"
+    - id: PR-2a
+      title: "feat(sim): sim-owned analytic ground and the relative-margin rule"
+      owns: [crates/strike-sim]
+      acs: ["AC-3 (collider tripwire)", "AC-5 (analytic ground, P1 condition)", "AC-7 (margin definition)"]
+      size_estimate_lines: 520
+      note: >-
+        Split out of PR-2 so the driver PR stays reviewable. Defines `strike_sim::relative_margin`
+        (|a - b| / max(|a|, |b|, 1)), the margin every float decision reports, and the collider whose
+        footprint decisions are the first to report it.
+    - id: PR-2b
+      title: "feat(sim): engine-free match driver with intent revalidation and boundary margins"
       owns: [crates/strike-sim]
       acs: [AC-2, AC-3, AC-4, AC-7, AC-9]
-      size_estimate_lines: 750
+      size_estimate_lines: 900
+      note: >-
+        Routes the collider into movement::step (completing PR-2a's part of AC-5). The crate-wide AC-3 scan
+        must cover lib.rs (relative_margin) as well as every module, not just the driver.
     - id: PR-3
       title: "feat(lab): parity comparison tool + reference replay leg + parity scenarios"
       owns: [crates/strike-lab]
